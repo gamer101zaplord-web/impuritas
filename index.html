@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IMPURITAS — Project Moon Rare-Answer Dossier</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230b0907'/%3E%3Crect x='4' y='4' width='56' height='56' fill='none' stroke='%239e7a36' stroke-width='2'/%3E%3Cpolygon points='32,12 52,32 32,52 12,32' fill='none' stroke='%23e5c378' stroke-width='3'/%3E%3Cpolygon points='32,22 42,32 32,42 22,32' fill='%23d6333a'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Nanum+Myeongjo:wght@400;700;800&family=Noto+Serif:ital,wght@0,400;0,600;0,700;1,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles/main.css" />
+  </head>
+  <body>
+    <!-- Dynamic Canto Background & GMS Sinner Stage (fixed behind HUD, pointer-events: none) -->
+    <div id="canto-stage" class="canto-stage" data-phase="ANSWERING" aria-hidden="true"></div>
+
+    <!-- Library of Ruina VFX Overlay Layer (fixed above HUD, pointer-events: none) -->
+    <div id="ruina-vfx-layer" class="ruina-vfx-layer" aria-hidden="true"></div>
+
+    <div class="app-shell">
+      <!-- Top Ornate Header Bar -->
+      <header class="site-header ruina-bar">
+        <button id="btn-home" class="brand-mark" type="button" title="Return to Briefing">
+          <span class="brand-diamond" aria-hidden="true">◆</span>
+          <span class="brand-title">IMPURITAS</span>
+          <span class="brand-edition" id="reception-badge">RECEPTION</span>
+          <span class="header-category-badge" id="header-category-badge">I · ProjectMoon</span>
+        </button>
+
+        <nav class="header-actions" aria-label="Primary actions">
+          <button
+            id="btn-audio-toggle"
+            class="plaque-btn plaque-btn-compact"
+            type="button"
+            aria-label="Toggle Sound Effects"
+            title="Toggle Audio"
+          >
+            <svg id="audio-icon-on" class="brass-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9v6h4l5 5V4L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" fill="currentColor"/>
+              <path d="M16 5.2v2.1a5.5 5.5 0 0 1 0 9.4v2.1a7.5 7.5 0 0 0 0-13.6z" fill="currentColor"/>
+            </svg>
+            <svg id="audio-icon-off" class="brass-icon hidden" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor"/>
+              <path d="M16 9l5 6m0-6l-5 6" stroke="currentColor" stroke-width="2" fill="none"/>
+            </svg>
+          </button>
+          <button id="btn-ranks" class="plaque-btn plaque-btn-compact" type="button">Threat Scale</button>
+          <button id="btn-briefing" class="plaque-btn plaque-btn-compact" type="button">Briefing</button>
+        </nav>
+      </header>
+
+      <!-- Canto Selector Bar & Expandable Canto Dossier -->
+      <section class="canto-strip-wrap">
+        <div class="canto-bar ruina-bar" aria-label="Active Canto stage">
+          <div class="canto-info">
+            <span class="canto-eyebrow" id="canto-title">Canto I</span>
+            <span class="canto-meta" id="canto-meta">Gregor · Old G Corp / Lobotomy Branch D-02 Ruins</span>
+          </div>
+          <div class="canto-controls">
+            <button
+              id="btn-meursault-variant"
+              class="plaque-btn plaque-btn-tiny hidden"
+              type="button"
+              title="Toggle Canto X Meursault sprite variant"
+            >
+              Outfit: LCB
+            </button>
+            <button
+              id="btn-canto-dossier"
+              class="plaque-btn plaque-btn-tiny"
+              type="button"
+              aria-expanded="false"
+              aria-controls="canto-dossier-drawer"
+            >
+              Canto Dossier ▾
+            </button>
+            <label for="canto-select" class="sr-only">Preview or lock Canto stage</label>
+            <select id="canto-select" class="canto-select" title="Choose automatic depth progression or lock a specific Canto"></select>
+          </div>
+        </div>
+
+        <aside id="canto-dossier-drawer" class="canto-dossier-drawer hidden" aria-label="Active Canto Dossier">
+          <div class="dossier-grid">
+            <div class="dossier-cell">
+              <span class="dossier-k">Active Chapter</span>
+              <span class="dossier-v" id="dossier-full-title">—</span>
+            </div>
+            <div class="dossier-cell">
+              <span class="dossier-k">District / Wing</span>
+              <span class="dossier-v" id="dossier-wing">—</span>
+            </div>
+            <div class="dossier-cell">
+              <span class="dossier-k">Literary Origin</span>
+              <span class="dossier-v" id="dossier-origin">—</span>
+            </div>
+            <div class="dossier-cell dossier-notes-cell">
+              <span class="dossier-k">Archival Notes</span>
+              <span class="dossier-v" id="dossier-notes">—</span>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Floating Dive Telemetry & Skip Dive Shortcut (only visible during DIVING) -->
+      <div id="dive-hud" class="dive-hud hidden" aria-live="polite">
+        <div class="dive-hud-pill ruina-bar">
+          <span class="dive-hud-dot" aria-hidden="true">◆</span>
+          <span id="dive-hud-text" class="dive-hud-text">Descending deeper…</span>
+          <button id="btn-skip-dive" class="plaque-btn plaque-btn-skip" type="button">
+            Skip Dive » <kbd class="kbd-hint">Space</kbd>
+          </button>
+        </div>
+      </div>
+
+      <main class="stage">
+        <!-- HOME / INTRO VIEW -->
+        <section id="view-home" class="view">
+          <div class="hero-card ruina-frame">
+            <div class="corner-filigree tl" aria-hidden="true"></div>
+            <div class="corner-filigree tr" aria-hidden="true"></div>
+            <div class="corner-filigree bl" aria-hidden="true"></div>
+            <div class="corner-filigree br" aria-hidden="true"></div>
+
+            <p class="eyebrow" id="home-category-eyebrow">I · ProjectMoon Archive</p>
+            <h1 class="hero-title">Dive beneath<br />the City’s surface.</h1>
+            <p class="hero-copy">
+              Click <strong>Gamemode</strong> below to select an Archive Dossier and Reception mode.
+              Answer <strong>7 invitations</strong> drawn strictly from that franchise scope across
+              <strong>128 verified prompts</strong>. Obvious answers score low. Rare lore carries
+              your Sinner past all seven Threat Seals toward <em>Impuritas Civitatis</em>.
+            </p>
+
+            <div class="ruina-divider" aria-hidden="true"><span>◆</span></div>
+
+            <div class="gamemode-wrap">
+              <div class="gamemode-launcher">
+                <button
+                  id="btn-gamemode"
+                  class="plaque-btn plaque-btn-primary gamemode-toggle-btn"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="gamemode-panel"
+                >
+                  <span>Gamemode</span>
+                  <svg class="gamemode-chevron" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3.5 5.75L8 10.25l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" />
+                  </svg>
+                </button>
+              </div>
+
+              <div id="gamemode-panel" class="gamemode-panel hidden" role="region" aria-label="Gamemode Selection">
+                <div class="gamemode-section">
+                  <div class="gamemode-section-label">Archive Dossier Scope</div>
+                  <div id="category-tabs" class="category-tabs" role="tablist" aria-label="Archive Dossier Category"></div>
+                </div>
+                <div class="gamemode-section">
+                  <div class="gamemode-section-label">Reception Mode</div>
+                  <div class="hero-actions">
+                    <button id="btn-start-daily" class="plaque-btn plaque-btn-primary" type="button">
+                      ❖ Today’s Reception ❖
+                    </button>
+                    <button id="btn-start-practice" class="plaque-btn plaque-btn-secondary" type="button">
+                      ❖ Practice Dive ❖
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="tier-strip" aria-label="City Threat Ranks scoring summary">
+              <span class="seal-chip seal-canard">I Canard · 10</span>
+              <span class="seal-chip seal-myth">II Myth · 15</span>
+              <span class="seal-chip seal-legend">III Legend · 20</span>
+              <span class="seal-chip seal-plague">IV Plague · 30</span>
+              <span class="seal-chip seal-nightmare">V Nightmare · 50</span>
+              <span class="seal-chip seal-star">VI Star · 75</span>
+              <span class="seal-chip seal-impuritas">VII Impuritas · 100</span>
+            </div>
+
+            <div id="home-stats" class="home-stats hidden"></div>
+          </div>
+        </section>
+
+        <!-- ACTIVE GAMEPLAY VIEW -->
+        <section id="view-game" class="view hidden" aria-live="polite">
+          <!-- Emotion Coin Slots & Depth Telemetry -->
+          <div class="hud-row">
+            <div class="emotion-group">
+              <span class="hud-label">Emotion</span>
+              <div class="emotion-slots" id="progress-pips" aria-label="Prompt progress"></div>
+            </div>
+            <div class="hud-metrics">
+              <div class="metric-box">
+                <span class="hud-label">Depth</span>
+                <span id="hud-depth" class="metric-num">0m</span>
+              </div>
+              <div class="metric-box">
+                <span class="hud-label">Points</span>
+                <span id="hud-points" class="metric-num">0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Ornate Gilded Hourglass / Burn Timer -->
+          <div class="timer-track" role="timer" aria-label="Time remaining">
+            <div id="timer-fill" class="timer-fill"></div>
+          </div>
+
+          <!-- Main Prompt Card (Ruina Double-Line Brass Frame) -->
+          <article class="prompt-card ruina-frame">
+            <div class="corner-filigree tl" aria-hidden="true"></div>
+            <div class="corner-filigree tr" aria-hidden="true"></div>
+            <div class="corner-filigree bl" aria-hidden="true"></div>
+            <div class="corner-filigree br" aria-hidden="true"></div>
+
+            <div class="prompt-meta">
+              <span id="prompt-index" class="meta-label">Invitation 1 / 7</span>
+              <span id="prompt-category" class="meta-chip">Category</span>
+              <span id="prompt-timer-text" class="timer-text">30s</span>
+            </div>
+
+            <h2 id="prompt-title" class="prompt-title">Prompt loads here</h2>
+
+            <div class="ruina-divider" aria-hidden="true"><span>◆</span></div>
+
+            <!-- Answer Input Form -->
+            <form id="answer-form" class="answer-form" autocomplete="off">
+              <div class="input-row">
+                <input
+                  id="answer-input"
+                  class="answer-input"
+                  type="text"
+                  placeholder="Inscribe a canon answer…"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  enterkeyhint="done"
+                />
+                <button id="btn-submit" class="plaque-btn plaque-btn-primary" type="submit">
+                  ❖ Dive ▼ ❖
+                </button>
+              </div>
+            </form>
+
+            <!-- Feedback / Fuzzy "Did you mean?" Area -->
+            <div id="feedback-box" class="feedback-box hidden"></div>
+
+            <!-- Post-Answer Archival Lore Dossier & Deep-Cut Chips -->
+            <div id="reveal-panel" class="reveal-panel hidden">
+              <div id="reveal-stamp" class="reveal-stamp hidden">
+                ARCHIVE SEALED // IMPURITAS
+              </div>
+
+              <div class="reveal-head">
+                <div class="reveal-titles">
+                  <span id="reveal-tier-badge" class="seal-chip">Tier</span>
+                  <div id="reveal-answer-name" class="reveal-answer-name">Answer</div>
+                </div>
+                <div class="reveal-score-col">
+                  <span id="reveal-points" class="reveal-points">+0 pts</span>
+                  <span id="reveal-depth" class="reveal-depth">+0m</span>
+                </div>
+              </div>
+
+              <div class="archival-entry">
+                <div class="archival-entry-head">
+                  <span class="archival-label">Librarian’s Archival Entry</span>
+                  <span id="reveal-source-badge" class="source-badge">Source</span>
+                </div>
+                <p id="reveal-lore-entry" class="reveal-lore-entry"></p>
+              </div>
+
+              <div class="reveal-actions">
+                <button id="btn-next" class="plaque-btn plaque-btn-primary" type="button">
+                  ❖ Next Reception ❖
+                </button>
+              </div>
+            </div>
+
+            <!-- Secondary Controls while answering -->
+            <div id="answering-footer" class="answering-footer">
+              <button id="btn-pass" class="link-btn" type="button">Forfeit invitation (+0 pts)</button>
+              <span class="games-scope" id="prompt-games">LobCorp · Ruina · Limbus</span>
+            </div>
+          </article>
+        </section>
+
+        <!-- RESULTS DOSSIER VIEW -->
+        <section id="view-results" class="view hidden">
+          <div class="results-card ruina-frame">
+            <div class="corner-filigree tl" aria-hidden="true"></div>
+            <div class="corner-filigree tr" aria-hidden="true"></div>
+            <div class="corner-filigree bl" aria-hidden="true"></div>
+            <div class="corner-filigree br" aria-hidden="true"></div>
+
+            <p class="eyebrow" id="results-eyebrow">Reception Closed</p>
+            <div class="results-summary">
+              <div>
+                <h2 id="results-rank" class="results-rank">Urban Nightmare</h2>
+                <p id="results-epithet" class="results-epithet">Summary epithet</p>
+              </div>
+              <div class="results-totals">
+                <div class="total-num" id="results-points">0 / 700</div>
+                <div class="total-sub" id="results-depth">0m depth reached</div>
+              </div>
+            </div>
+
+            <div class="ruina-divider" aria-hidden="true"><span>◆</span></div>
+
+            <div id="results-list" class="results-list"></div>
+
+            <div class="results-actions">
+              <button id="btn-share" class="plaque-btn plaque-btn-primary" type="button">
+                ❖ Copy Share Card ❖
+              </button>
+              <button id="btn-play-again" class="plaque-btn plaque-btn-secondary" type="button">
+                ❖ New Practice Dive ❖
+              </button>
+            </div>
+            <p id="share-status" class="share-status" aria-live="polite"></p>
+          </div>
+        </section>
+      </main>
+
+      <!-- Threat Scale Modal -->
+      <div id="modal-ranks" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-ranks-title">
+        <div class="modal-card ruina-frame">
+          <div class="corner-filigree tl" aria-hidden="true"></div>
+          <div class="corner-filigree tr" aria-hidden="true"></div>
+          <div class="corner-filigree bl" aria-hidden="true"></div>
+          <div class="corner-filigree br" aria-hidden="true"></div>
+
+          <div class="modal-head">
+            <h3 id="modal-ranks-title">City Threat Scale</h3>
+            <button class="icon-close" data-close="modal-ranks" type="button" aria-label="Close">×</button>
+          </div>
+          <p class="modal-intro">
+            Rarer canonical picks award deeper dives beneath the City. Each point equals 10 meters of descent across Cantos I–X.
+          </p>
+          <ul id="ranks-list" class="ranks-list"></ul>
+        </div>
+      </div>
+
+      <!-- Briefing / How to Play Modal -->
+      <div id="modal-briefing" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-briefing-title">
+        <div class="modal-card ruina-frame">
+          <div class="corner-filigree tl" aria-hidden="true"></div>
+          <div class="corner-filigree tr" aria-hidden="true"></div>
+          <div class="corner-filigree bl" aria-hidden="true"></div>
+          <div class="corner-filigree br" aria-hidden="true"></div>
+
+          <div class="modal-head">
+            <h3 id="modal-briefing-title">How to Play</h3>
+            <button class="icon-close" data-close="modal-briefing" type="button" aria-label="Close">×</button>
+          </div>
+          <ol class="briefing-steps">
+            <li>Click <strong>Gamemode</strong> on the front page to reveal the <strong>4 Archive Categories</strong> (<em>ProjectMoon</em>, <em>Lobotomy Corporation</em>, <em>Library of Ruina</em>, or <em>Limbus Company</em>) and Reception modes. <strong>Today’s Reception</strong> can only be attempted <strong>once</strong> per day across all categories (sealed immediately upon starting); <em>Practice Dive</em> is repeatable.</li>
+            <li>Each run pulls <strong>7 unique prompts</strong> strictly from your chosen category’s 32-prompt archive (<strong>128 prompts total</strong>) with zero hints beneath questions. You have <strong>30 seconds</strong> per invitation; lower tiers (<em>Canard</em>–<em>Urban Nightmare</em>) feature lenient spelling autocorrection, while <em>Impuritas Civitatis</em> requires exact normalized recall.</li>
+            <li>Valid answers roll the Brass Action Die, illuminate the <strong>7-Rank Threat Calibration Scale</strong> flanking your walking Sinner across all 5 architectural parallax planes, and play ascending chimes up to your earned rank (<strong>10 / 15 / 20 / 30 / 50 / 75 / 100 pts</strong>).</li>
+            <li>Wrong guesses trigger <strong>Limbus Company</strong> 3-stage <em>STAGGER / STAGGER+ / STAGGER++</em> threshold-break VFX &amp; audio. Press <strong>Space</strong> or click <strong>Skip Dive »</strong> during descent to jump straight to your spoiler-free appraisal.</li>
+          </ol>
+          <p class="briefing-note">
+            UI, dice, chimes, and Limbus Company Sinner stagger audio run locally (official LCB Sinner stagger clips layered with procedural Web Audio threshold breaks); click the header brass speaker icon anytime to mute.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./ui/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "impuritas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Project Moon Krillion-style rare-answer daily trivia game",
+  "scripts": {
+    "build": "node scripts/build-vercel.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "simulate": "node scripts/simulate-1000-runs.mjs",
+    "fetch:sprites": "node scripts/fetch-gms-sprites.mjs",
+    "fetch:sfx": "node scripts/fetch-limbus-stagger-sfx.mjs"
+  }
+}
