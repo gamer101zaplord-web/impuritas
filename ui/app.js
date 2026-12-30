@@ -413,6 +413,7 @@ function populateRanksModal() {
 }
 
 function showView(viewKey, immediate = false) {
+  els.appShell?.classList.remove('is-diving');
   presence.transitionViews(
     { HOME: els.viewHome, GAME: els.viewGame, RESULTS: els.viewResults },
     viewKey,
@@ -622,6 +623,7 @@ function renderProgressPips(cascade = false) {
 }
 
 function resetStageToIdle() {
+  els.appShell?.classList.remove('is-diving');
   els.stageMain.classList.remove('is-diving');
   els.diveHud.classList.add('hidden');
   els.receptionCurtain?.classList.add('hidden');
@@ -697,6 +699,7 @@ function loadCurrentPrompt({ cascadeSlots = false } = {}) {
   clearPendingSuggestion();
   renderCategoryTabs();
 
+  els.appShell?.classList.remove('is-diving');
   els.stageMain.classList.remove('is-diving');
   els.diveHud.classList.add('hidden');
   els.hudDepth.textContent = `${state.totalDepth.toLocaleString()}m`;
@@ -756,6 +759,7 @@ function revealResultCard(payload) {
   state.phase = 'REVEAL';
   state.pendingDiveReveal = null;
 
+  els.appShell?.classList.remove('is-diving');
   els.stageMain.classList.remove('is-diving');
   els.diveHud.classList.add('hidden');
   animateCounter(els.hudDepth, state.lastDisplayedDepth, state.totalDepth, {
@@ -892,6 +896,7 @@ function lockPromptResult(answerEntry, reason, submittedText = '', autocorrected
       const diveMs = getDiveDurationMs(tier.points);
       state.phase = 'DIVING';
       state.pendingDiveReveal = payload;
+      els.appShell?.classList.add('is-diving');
       els.stageMain.classList.add('is-diving');
       els.diveHud.classList.remove('hidden');
       els.diveHudText.textContent = `Descending +${tier.depth}m · ${tier.fullRankLabel}`;

@@ -26,7 +26,7 @@
   --font-body: 'Noto Serif', 'Nanum Myeongjo', Georgia, serif;
 
   --radius: 2px;
-  --max-width: 790px;
+  --max-width: 836px;
 }
 
 * {
@@ -513,14 +513,18 @@ body.vfx-hitstop .app-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding: 10px 14px;
   margin-bottom: 10px;
+  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .brand-mark {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 9px;
   padding: 2px 4px;
   background: none;
@@ -553,12 +557,14 @@ body.vfx-hitstop .app-shell {
   border: 1px solid var(--brass);
   padding: 2px 7px;
   background: rgba(158, 122, 54, 0.12);
+  white-space: nowrap;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .brass-icon {
@@ -572,6 +578,7 @@ body.vfx-hitstop .app-shell {
    ============================================================================ */
 .canto-strip-wrap {
   margin-bottom: 18px;
+  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .canto-bar {
@@ -955,9 +962,10 @@ body.vfx-hitstop .app-shell {
 }
 
 .plaque-btn-compact {
-  padding: 6px 12px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  padding: 6px 10px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
 }
 
 .plaque-btn-tiny {
@@ -1991,6 +1999,23 @@ body.vfx-hitstop .app-shell {
 .stage.is-diving {
   opacity: 0;
   transform: translate3d(0, -26px, 0) scale(0.97);
+}
+
+.app-shell.is-diving .site-header,
+.app-shell.is-diving .canto-strip-wrap {
+  opacity: 0;
+  transform: translate3d(0, -14px, 0);
+  pointer-events: none;
+}
+
+@keyframes dive-hud-dock-in {
+  0% { opacity: 0; transform: translate3d(-50%, -10px, 0) scale(0.97); }
+  100% { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
+}
+
+.dive-hud:not(.hidden) {
+  top: 18px;
+  animation: dive-hud-dock-in 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .dive-hud-depth {
