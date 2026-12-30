@@ -16,6 +16,7 @@ import {
   THREAT_GATE_SPACING_PX,
   computeThreatScaleState,
 } from '../engine/diveMath.js';
+import { damp, easeOutCubic } from '../engine/motion.js';
 
 const LADDER_GATES = Object.freeze([
   { gateIndex: 0, roman: '0', label: 'ENTRY THRESHOLD', shortLabel: 'ENTRY', metersLabel: '+0m', color: '#9e7a36', tier: TIERS.STAGGERED },
@@ -48,6 +49,10 @@ export class DivingThreatScale {
     this.lastTriggeredGate = 0;
     this.lastLandedProgress = 0;
     this.gateFlares = []; // { gateIndex, age, maxAge, color, isTarget }
+    this.gateGlow = new Float32Array(8); // trailing 600ms golden decay glow per gate
+    this.railSlidePx = 14; // Phase B glide inward: 28 -> 0 during dive
+    this.hairlineProgress = 1; // 0 -> 1 draw-down across 200ms–700ms
+    this.diveElapsedMs = 0;
     this.crack = null; // { elapsed, duration }
     this.arrivalLockFlash = 0;
   }
@@ -58,37 +63,68 @@ export class DivingThreatScale {
     this.lastLandedProgress = 0;
     this.arrivalLockFlash = 0;
     this.gateFlares = [];
+    this.gateGlow.fill(0);
+    this.diveElapsedMs = 0;
+    this.railSlidePx = 28;
+    this.hairlineProgress = 0.08;
   }
 
   finishDive() {
     this.lastLandedProgress = 1;
     this.arrivalLockFlash = 0.9;
+    this.railSlidePx = 0;
+    this.hairlineProgress = 1;
+    if (this.activeTargetGate > 0) {
+      this.gateGlow[this.activeTargetGate] = 1;
+    }
   }
 
   resetToIdle() {
     this.activeTargetGate = 0;
     this.lastTriggeredGate = 0;
     this.lastLandedProgress = 0;
+    this.diveElapsedMs = 0;
   }
 
   triggerZeroMeterCrack(durationMs = 720) {
     this.crack = { elapsed: 0, duration: durationMs };
     this.opacity = 1;
+    this.railSlidePx = 0;
+    this.hairlineProgress = 1;
   }
 
-  update(dt, { isDiving, diveProgress = 0 }) {
-    // Smooth opacity transition: 1.0 during dive or stagger crack, fading softly back to 0.15 while answering
-    const targetOpacity = isDiving || this.crack || this.arrivalLockFlash > 0.08 ? 1.0 : 0.15;
-    this.opacity += (targetOpacity - this.opacity) * Math.min(1, dt * (isDiving ? 7.5 : 2.6));
+  update(dt, { isDiving, diveProgress = 0, diveElapsedMs = null }) {
+    const active = Boolean(isDiving || this.crack || this.arrivalLockFlash > 0.08);
+    const targetOpacity = active ? 1.0 : 0.15;
+    this.opacity = damp(this.opacity, targetOpacity, isDiving ? 7.2 : 3.2, dt);
+
+    // Phase B rail inward glide & downward SVG-style hairline draw-in
+    const targetSlide = active ? 0 : 12;
+    this.railSlidePx = damp(this.railSlidePx, targetSlide, isDiving ? 6.5 : 3.5, dt);
+
+    if (isDiving) {
+      this.diveElapsedMs = diveElapsedMs !== null ? diveElapsedMs : this.diveElapsedMs + dt * 1000;
+      const drawT = Math.max(0, Math.min(1, (this.diveElapsedMs - 140) / 560));
+      this.hairlineProgress = Math.max(this.hairlineProgress, easeOutCubic(drawT));
+    } else {
+      this.hairlineProgress = damp(this.hairlineProgress, active ? 1 : 0.92, 4.0, dt);
+    }
 
     if (this.arrivalLockFlash > 0) {
-      this.arrivalLockFlash = Math.max(0, this.arrivalLockFlash - dt * 1.1);
+      this.arrivalLockFlash = Math.max(0, this.arrivalLockFlash - dt * 1.15);
     }
 
     if (this.crack) {
       this.crack.elapsed += dt * 1000;
       if (this.crack.elapsed >= this.crack.duration) {
         this.crack = null;
+      }
+    }
+
+    // Trailing 600ms golden decay glow per gate
+    for (let g = 0; g < this.gateGlow.length; g++) {
+      if (this.gateGlow[g] > 0) {
+        this.gateGlow[g] = Math.max(0, this.gateGlow[g] - dt / 0.6);
       }
     }
 
@@ -111,6 +147,7 @@ export class DivingThreatScale {
         for (let g = this.lastTriggeredGate + 1; g <= state.highestCrossedGate; g++) {
           const def = LADDER_GATES[g];
           const isFinal = g === this.activeTargetGate;
+          this.gateGlow[g] = 1.0;
           this.gateFlares.push({
             gateIndex: g,
             age: 0,
@@ -148,17 +185,17 @@ export class DivingThreatScale {
     });
 
     const cx = w * 0.5;
-    const railOffset = Math.min(144, Math.max(92, w * 0.19));
+    const railOffset = Math.min(144, Math.max(92, w * 0.19)) + this.railSlidePx;
     const leftX = cx - railOffset;
     const rightX = cx + railOffset;
     const topY = -20;
-    const bottomY = h + 20;
+    const bottomY = topY + (h + 40) * Math.max(0.08, this.hairlineProgress);
     const showFullPlaques = w >= 600;
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, this.opacity));
 
-    // --- Vertical Double-Line Brass Calibration Rails ---
+    // --- Vertical Double-Line Brass Calibration Rails (drawn smoothly downward) ---
     for (const rx of [leftX, rightX]) {
       ctx.strokeStyle = 'rgba(158, 122, 54, 0.78)';
       ctx.lineWidth = 2;
@@ -167,7 +204,7 @@ export class DivingThreatScale {
       ctx.lineTo(rx, bottomY);
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(246, 227, 174, 0.28)';
+      ctx.strokeStyle = 'rgba(246, 227, 174, 0.34)';
       ctx.lineWidth = 1;
       const innerShift = rx === leftX ? 5 : -5;
       ctx.beginPath();
@@ -185,7 +222,7 @@ export class DivingThreatScale {
       const subCount = g === 0 ? 4 : g <= 2 ? 2 : g === 3 ? 4 : g === 4 ? 8 : 10;
       for (let s = 1; s < subCount; s++) {
         const ty = yA + ((yB - yA) * s) / subCount;
-        if (ty < -20 || ty > h + 20) continue;
+        if (ty < -20 || ty > Math.min(h + 20, bottomY)) continue;
         const tickLen = s % 2 === 0 ? 9 : 5;
         ctx.beginPath();
         ctx.moveTo(leftX - tickLen, ty);
@@ -240,15 +277,16 @@ export class DivingThreatScale {
       }
       ctx.restore();
 
-      // Active arrival beam glow across both rails
-      if (isTargetLocked) {
-        const beamH = 14 + Math.sin(this.arrivalLockFlash * Math.PI) * 16;
+      // Active arrival beam glow across both rails + trailing 600ms golden decay glow
+      const trailGlow = this.gateGlow[gState.gateIndex] || 0;
+      if (isTargetLocked || trailGlow > 0.01) {
+        const beamH = isTargetLocked ? 14 + Math.sin(this.arrivalLockFlash * Math.PI) * 16 : 8 + trailGlow * 14;
         const grad = ctx.createLinearGradient(leftX, y, rightX, y);
-        grad.addColorStop(0, `${gDef.color}dd`);
+        grad.addColorStop(0, isTargetLocked ? `${gDef.color}dd` : 'rgba(229, 195, 120, 0.7)');
         grad.addColorStop(0.5, gDef.accentColor ? `${gDef.accentColor}cc` : '#fff3c4aa');
-        grad.addColorStop(1, `${gDef.color}dd`);
+        grad.addColorStop(1, isTargetLocked ? `${gDef.color}dd` : 'rgba(229, 195, 120, 0.7)');
         ctx.save();
-        ctx.globalAlpha = this.opacity * 0.42;
+        ctx.globalAlpha = this.opacity * (isTargetLocked ? 0.42 : trailGlow * 0.34);
         ctx.fillStyle = grad;
         ctx.fillRect(leftX, y - beamH * 0.5, rightX - leftX, beamH);
         ctx.restore();

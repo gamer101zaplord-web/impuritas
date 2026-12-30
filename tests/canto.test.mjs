@@ -144,7 +144,7 @@ test('diveMath: 5-plane parallax speeds, 7-gate dive durations, 320ms walk beats
 
   assert.equal(WALK_FRAME_MS, 320);
   assert.equal(IDLE_BREATH_PERIOD_S, 4.0);
-  assert.equal(CROSSFADE_MS, 1600);
+  assert.equal(CROSSFADE_MS, 1800);
 
   assert.equal(getWalkFrameAtElapsed(0).pose, 'idle');
   assert.equal(getWalkFrameAtElapsed(320).pose, 'walk1');
@@ -179,4 +179,45 @@ test('diveMath: 5-plane parallax speeds, 7-gate dive durations, 320ms walk beats
 
   assert.equal(computeDiveSinnerYPct(0), 0.5);
   assert.equal(computeDiveSinnerYPct(1), 0.5);
+});
+
+test('motion.js & 7-pass parallax: frame-rate-independent damp across 60Hz/120Hz and exact pass speeds', async () => {
+  const { clampDt, damp, dampAngle, loadMotionReduced, saveMotionReduced } = await import('../engine/motion.js');
+  const { PASS_PARALLAX_SPEEDS, computeSevenPassOffsets } = await import('../engine/diveMath.js');
+
+  assert.equal(clampDt(1000, 0, 0.05), 0.05);
+  assert.equal(clampDt(1016, 1000, 0.05), 0.016);
+
+  // Simulate 0.5s of damping at 60Hz vs 120Hz — must converge to identical value
+  let x60 = 0;
+  for (let i = 0; i < 30; i++) x60 = damp(x60, 100, 4.2, 0.5 / 30);
+  let x120 = 0;
+  for (let i = 0; i < 60; i++) x120 = damp(x120, 100, 4.2, 0.5 / 60);
+  assert.ok(Math.abs(x60 - x120) < 1e-9, `Expected FR-independent damp, got ${x60} vs ${x120}`);
+
+  // Shortest-arc angle damping across -PI/+PI wrap
+  const ang = dampAngle(Math.PI - 0.1, -Math.PI + 0.1, 10, 0.1);
+  assert.ok(Math.abs(ang) > 2.9, `Expected shortest arc near +-PI, got ${ang}`);
+
+  // Reduced motion storage round-trip
+  const mem = new Map();
+  const mock = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  assert.equal(loadMotionReduced(mock), false);
+  saveMotionReduced(true, mock);
+  assert.equal(loadMotionReduced(mock), true);
+
+  assert.equal(PASS_PARALLAX_SPEEDS.VAULT, 0.08);
+  assert.equal(PASS_PARALLAX_SPEEDS.LANDMARKS, 0.16);
+  assert.equal(PASS_PARALLAX_SPEEDS.COLONNADE, 0.28);
+  assert.equal(PASS_PARALLAX_SPEEDS.SPINE, 0.42);
+  assert.equal(PASS_PARALLAX_SPEEDS.LIGHTING, 0.50);
+  assert.equal(PASS_PARALLAX_SPEEDS.PARTICLE_FAR, 0.35);
+  assert.equal(PASS_PARALLAX_SPEEDS.PARTICLE_MID, 0.60);
+  assert.equal(PASS_PARALLAX_SPEEDS.PARTICLE_NEAR, 1.05);
+  assert.equal(PASS_PARALLAX_SPEEDS.FOREGROUND, 0.82);
+
+  const pOff = computeSevenPassOffsets(1000);
+  assert.equal(pOff.vault, 80);
+  assert.equal(pOff.spine, 420);
+  assert.equal(pOff.foreground, 820);
 });

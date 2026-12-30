@@ -15,10 +15,22 @@ export const PARALLAX_SPEEDS = Object.freeze({
   MID: 0.42,
 });
 
+export const PASS_PARALLAX_SPEEDS = Object.freeze({
+  VAULT: 0.08,
+  LANDMARKS: 0.16,
+  COLONNADE: 0.28,
+  SPINE: 0.42,
+  LIGHTING: 0.50,
+  PARTICLE_FAR: 0.35,
+  PARTICLE_MID: 0.60,
+  PARTICLE_NEAR: 1.05,
+  FOREGROUND: 0.82,
+});
+
 export const WALK_FRAME_MS = 320; // 300–340ms per beat (~1.28s full 4-beat stride)
 export const WALK_SEQUENCE = Object.freeze(['idle', 'walk1', 'idle', 'walk2']);
 export const IDLE_BREATH_PERIOD_S = 4.0;
-export const CROSSFADE_MS = 1600;
+export const CROSSFADE_MS = 1800;
 
 /** World-space pixel spacing between sequential Threat Scale gates (0..7). */
 export const THREAT_GATE_SPACING_PX = 132;
@@ -163,6 +175,26 @@ export function computeParallaxOffsets(worldScrollY) {
     fore: y * PARALLAX_SPEEDS.FORE,
     far: y * PARALLAX_SPEEDS.FAR,
     mid: y * PARALLAX_SPEEDS.MID,
+  };
+}
+
+/**
+ * Compute parallax vertical offsets for all 7 architectural passes.
+ * Pass 4 (spine) remains locked at 0.42x to match DivingThreatScale 1:1.
+ * @param {number} worldScrollY
+ */
+export function computeSevenPassOffsets(worldScrollY) {
+  const y = Number.isFinite(worldScrollY) ? worldScrollY : 0;
+  return {
+    vault: y * PASS_PARALLAX_SPEEDS.VAULT,
+    landmarks: y * PASS_PARALLAX_SPEEDS.LANDMARKS,
+    colonnade: y * PASS_PARALLAX_SPEEDS.COLONNADE,
+    spine: y * PASS_PARALLAX_SPEEDS.SPINE,
+    lighting: y * PASS_PARALLAX_SPEEDS.LIGHTING,
+    particleFar: y * PASS_PARALLAX_SPEEDS.PARTICLE_FAR,
+    particleMid: y * PASS_PARALLAX_SPEEDS.PARTICLE_MID,
+    particleNear: y * PASS_PARALLAX_SPEEDS.PARTICLE_NEAR,
+    foreground: y * PASS_PARALLAX_SPEEDS.FOREGROUND,
   };
 }
 

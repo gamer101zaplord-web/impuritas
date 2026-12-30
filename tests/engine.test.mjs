@@ -239,7 +239,9 @@ test('UI & Limbus Stagger SFX integrity: collapsible Gamemode button and 12 loca
 
   // Gamemode button + hidden panel wrapping category tabs and both start buttons
   assert.match(indexHtml, /id="btn-gamemode"[^>]*>[\s\S]*?<span>Gamemode<\/span>/);
-  const panelMatch = indexHtml.match(/<div id="gamemode-panel" class="gamemode-panel hidden"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>\s*<div class="tier-strip"/);
+  assert.match(indexHtml, /id="btn-motion-toggle"/);
+  assert.match(indexHtml, /id="reception-curtain"/);
+  const panelMatch = indexHtml.match(/<div id="gamemode-panel" class="gamemode-panel hidden"[\s\S]*?<div class="tier-strip"/);
   assert.ok(panelMatch, 'Expected #gamemode-panel to be hidden and wrap mode selection');
   assert.match(panelMatch[0], /id="category-tabs"/);
   assert.match(panelMatch[0], /id="btn-start-daily"/);

@@ -19,27 +19,27 @@ import {
   getSpriteCandidateUrls,
 } from '../data/gmsSprites.js';
 import {
-  PARALLAX_SPEEDS,
   WALK_FRAME_MS,
-  IDLE_BREATH_PERIOD_S,
   CROSSFADE_MS,
   diveEase,
   getDiveScrollDistancePx,
-  computeParallaxOffsets,
+  computeSevenPassOffsets,
   computeDiveSinnerYPct,
   getWalkFrameAtElapsed,
   smoothstep,
 } from '../engine/diveMath.js';
+import { clampDt, damp } from '../engine/motion.js';
 import { DivingThreatScale } from './divingThreatScale.js';
+import { CantoTextureAtlas } from './cantoTextureAtlas.js';
 import {
-  drawPlane1Skybox,
-  drawPlane2Megastructure,
-  drawPlane3WalkSpine,
-  drawPlane4FlankingProps,
-  drawPlane5Foreground,
+  drawPass1Vault,
+  drawPass2Landmarks,
+  drawPass3ColonnadesAndFog,
+  drawPass4WalkSpine,
+  drawPass5GobosAndVolumetrics,
+  drawPass7RimLitForeground,
 } from './cantoStagePlanes.js';
 
-const TILE_H = 320;
 const LOCAL_SET = new Set(LOCAL_GMS_MANIFEST || []);
 
 class GmsSpriteLoader {
@@ -49,6 +49,23 @@ class GmsSpriteLoader {
     this.remoteProbeInFlight = false;
   }
 
+  _finalizeImageReady(img, entry, onFail = null) {
+    const markReady = () => {
+      if (img.naturalWidth > 0) {
+        entry.status = 'ready';
+      } else if (onFail) {
+        onFail();
+      } else {
+        entry.status = 'error';
+      }
+    };
+    if (typeof img.decode === 'function') {
+      img.decode().then(markReady).catch(markReady);
+    } else {
+      markReady();
+    }
+  }
+
   getCustomUrl(url) {
     if (!url || typeof url !== 'string') return null;
     let entry = this.cache.get(url);
@@ -56,9 +73,7 @@ class GmsSpriteLoader {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       entry = { img, status: 'loading' };
-      img.onload = () => {
-        entry.status = 'ready';
-      };
+      img.onload = () => this._finalizeImageReady(img, entry);
       img.onerror = () => {
         entry.status = 'error';
       };
@@ -71,7 +86,7 @@ class GmsSpriteLoader {
   /**
    * Load an official GMS filename without spamming 404 console logs:
    * - Local paths are only requested if listed in LOCAL_GMS_MANIFEST.
-   * - Remote Miraheze is probed at most once; if blocked/offline we immediately use painted 1:2.3 rigs.
+   * - Remote probe stays disabled by default for clean production consoles.
    */
   getGmsSprite(filename) {
     if (!filename) return null;
@@ -114,12 +129,10 @@ class GmsSpriteLoader {
     entry.img = img;
     img.onload = () => {
       if (isRemote) this.remoteProbeInFlight = false;
-      if (img.naturalWidth > 0) {
-        entry.status = 'ready';
-      } else {
+      this._finalizeImageReady(img, entry, () => {
         if (isRemote) this.remoteProbeDisabled = true;
         this._tryNextCandidate(entry);
-      }
+      });
     };
     img.onerror = () => {
       if (isRemote) {
@@ -134,11 +147,18 @@ class GmsSpriteLoader {
   preloadTheme(theme, useMeursaultPast = false) {
     if (!theme) return;
     if (theme.assets) {
-      const { farBackgroundUrl, midTileUrl, foregroundUrl, sinnerIdleUrl, sinnerWalkSpritesheetUrl } =
-        theme.assets;
+      const {
+        farBackgroundUrl,
+        midTileUrl,
+        foregroundUrl,
+        paintedPlateUrl,
+        sinnerIdleUrl,
+        sinnerWalkSpritesheetUrl,
+      } = theme.assets;
       if (farBackgroundUrl) this.getCustomUrl(farBackgroundUrl);
       if (midTileUrl) this.getCustomUrl(midTileUrl);
       if (foregroundUrl) this.getCustomUrl(foregroundUrl);
+      if (paintedPlateUrl) this.getCustomUrl(paintedPlateUrl);
       if (sinnerIdleUrl) this.getCustomUrl(sinnerIdleUrl);
       if (Array.isArray(sinnerWalkSpritesheetUrl)) {
         sinnerWalkSpritesheetUrl.forEach((u) => this.getCustomUrl(u));
@@ -198,10 +218,13 @@ export class CantoStage {
   constructor(containerEl, options = {}) {
     this.containerEl = containerEl;
     this.onCantoChange = options.onCantoChange || null;
+    this.onCantoCrossfade = options.onCantoCrossfade || null;
     this.onFootstep = options.onFootstep || null;
     this.onGateCrossed = options.onGateCrossed || null;
     this.activeCategoryId = options.initialCategoryId || 'projectmoon';
+    this.reducedMotion = Boolean(options.reducedMotion);
     this.assets = new GmsSpriteLoader();
+    this.atlas = new CantoTextureAtlas();
     this.threatScale = new DivingThreatScale({
       onGateCrossed: this.onGateCrossed,
     });
@@ -220,7 +243,7 @@ export class CantoStage {
     this.containerEl.appendChild(this.canvas);
     this.containerEl.appendChild(this.vignetteEl);
 
-    // Offscreen buffer used solely during 1600ms Canto crossfades
+    // Offscreen buffers used for 1.8s dual-buffer Canto crossfades
     this.bufferCanvas = document.createElement('canvas');
     this.bufferCtx = this.bufferCanvas.getContext('2d');
 
@@ -238,12 +261,20 @@ export class CantoStage {
       lockedCantoId: this.lockedCantoId,
     });
     this.assets.preloadTheme(this.activeCanto, this.useMeursaultPast);
+    this.atlas.warmCanto(this.ctx, this.activeCanto.id);
 
     this.phase = 'ANSWERING'; // 'ANSWERING' | 'DIVING'
     this.worldScrollY = 0;
     this.sinnerYPct = 0.56;
     this.currentPose = 'idle'; // 'idle' | 'walk1' | 'walk2'
+    this.prevPose = 'idle';
+    this.poseBlendAge = 1; // 0..0.14s cross-blend between discrete GMS frames
+    this.visualStride = 0; // damped continuous stride in [-1, 1] for painted rig fluidity
     this.lastStepCount = -1;
+    this.cameraZoom = 1.0; // subtle 1.00 -> 1.035 dive depth zoom
+    this.vignetteOpacity = this.activeCanto?.fx?.vignetteOpacity ?? 0.62;
+    this.anticipationDip = 0;
+    this.curtainSparks = [];
 
     // Active dive tween
     this.dive = null;
@@ -252,7 +283,7 @@ export class CantoStage {
     // Active crossfade tween
     this.crossfade = null;
 
-    // Ambient particles & world-locked footstep FX
+    // 3-depth ambient particles & world-locked footstep FX
     this.particles = [];
     this.footsteps = [];
     this.ambientTime = 0;
@@ -285,13 +316,21 @@ export class CantoStage {
   }
 
   _applyVignetteForCanto(canto, isDiving) {
-    const baseOpacity = canto?.fx?.vignetteOpacity ?? 0.6;
+    const baseOpacity = isDiving ? 0.16 : (canto?.fx?.vignetteOpacity ?? 0.62);
     this.vignetteEl.style.setProperty('--vignette-base', String(baseOpacity));
+    this.vignetteEl.style.setProperty('--vignette-live', String(this.vignetteOpacity.toFixed(3)));
     this.vignetteEl.classList.toggle('is-diving', Boolean(isDiving));
   }
 
   getActiveCanto() {
     return this.activeCanto;
+  }
+
+  setReducedMotion(reduced) {
+    this.reducedMotion = Boolean(reduced);
+    if (this.reducedMotion) {
+      this.cameraZoom = 1.0;
+    }
   }
 
   setMeursaultPast(enabled) {
@@ -331,20 +370,33 @@ export class CantoStage {
 
   _startCrossfade(incomingCanto) {
     this.assets.preloadTheme(incomingCanto, this.useMeursaultPast);
+    this.atlas.warmCanto(this.ctx, incomingCanto.id);
+    const duration = this.reducedMotion ? 520 : CROSSFADE_MS;
     this.crossfade = {
       from: this.activeCanto,
       to: incomingCanto,
       elapsed: 0,
-      duration: CROSSFADE_MS,
+      duration,
     };
+    this.curtainSparks = [];
+    for (let i = 0; i < 28; i++) {
+      this.curtainSparks.push({
+        x: Math.random(),
+        yOff: (Math.random() - 0.5) * 90,
+        size: 2 + Math.random() * 4,
+        drift: (Math.random() - 0.5) * 0.08,
+        alpha: 0.4 + Math.random() * 0.55,
+      });
+    }
     this.activeCanto = incomingCanto;
     this._seedParticles(incomingCanto);
     this._applyVignetteForCanto(incomingCanto, this.phase === 'DIVING');
     if (this.onCantoChange) this.onCantoChange(incomingCanto);
+    if (this.onCantoCrossfade) this.onCantoCrossfade(incomingCanto);
   }
 
   /**
-   * Trigger a downward Sinner dive synced 1:1 with the 5-plane world and 7-gate Threat Scale.
+   * Trigger a downward Sinner dive synced 1:1 with Pass 4 (0.42x) and 7-gate Threat Scale.
    */
   triggerDive({
     depthDelta = 300,
@@ -368,21 +420,24 @@ export class CantoStage {
     const willSwitchCanto = pendingCanto.id !== this.activeCanto.id;
     const safeGate =
       tierGateIndex !== null && tierGateIndex !== undefined
-        ? Math.max(0, Math.min(7, Math.round(tierGateIndex)))
+        ? Math.max(0, Math.min(7, Math.round(Number(tierGateIndex))))
         : 0;
 
     this.phase = 'DIVING';
     this.containerEl.dataset.phase = 'DIVING';
     this._applyVignetteForCanto(this.activeCanto, true);
     this.lastStepCount = -1;
+    this.prevPose = this.currentPose;
     this.currentPose = 'idle';
+    this.poseBlendAge = 0;
     this.threatScale.startDive(safeGate);
 
+    const effDuration = this.reducedMotion ? Math.min(900, durationMs) : Math.max(1200, durationMs);
     this.dive = {
       startScrollY: this.worldScrollY,
       scrollDist,
       elapsed: 0,
-      duration: Math.max(1200, durationMs),
+      duration: effDuration,
       targetDepth,
       tierGateIndex: safeGate,
       pendingCanto: willSwitchCanto ? pendingCanto : null,
@@ -402,9 +457,6 @@ export class CantoStage {
     this.threatScale.triggerZeroMeterCrack(Math.max(650, durationMs + 280));
   }
 
-  /**
-   * Complete an active dive immediately AND fire its onComplete callback (used by Skip Dive »).
-   */
   completeActiveDiveEarly() {
     if (!this.dive) return;
     const doneCb = this.dive.onComplete;
@@ -417,16 +469,16 @@ export class CantoStage {
     this.dive = null;
     this.phase = 'ANSWERING';
     this.sinnerYPct = 0.56;
+    this.prevPose = this.currentPose;
     this.currentPose = 'idle';
+    this.visualStride = 0;
+    this.anticipationDip = 0;
     this.goldenAura = false;
     this.containerEl.dataset.phase = 'ANSWERING';
     this._applyVignetteForCanto(this.activeCanto, false);
     if (doneCb) doneCb();
   }
 
-  /**
-   * Cancel any active dive without firing onComplete (e.g., returning to Briefing).
-   */
   skipActiveDive() {
     if (!this.dive) return;
     this.worldScrollY = this.dive.startScrollY + this.dive.scrollDist;
@@ -438,7 +490,10 @@ export class CantoStage {
     this.dive = null;
     this.phase = 'ANSWERING';
     this.sinnerYPct = 0.56;
+    this.prevPose = this.currentPose;
     this.currentPose = 'idle';
+    this.visualStride = 0;
+    this.anticipationDip = 0;
     this.goldenAura = false;
     this.containerEl.dataset.phase = 'ANSWERING';
     this._applyVignetteForCanto(this.activeCanto, false);
@@ -454,25 +509,29 @@ export class CantoStage {
 
   _seedParticles(canto) {
     const type = canto?.fx?.ambient || 'ash-spores';
-    const count = type === 'rain-shards' ? 42 : type === 'sun-dust-motes' ? 32 : 28;
+    const count = type === 'rain-shards' ? 48 : type === 'sun-dust-motes' ? 38 : 34;
     this.particles = [];
     for (let i = 0; i < count; i++) {
-      this.particles.push(this._makeParticle(type, Math.random()));
+      // Depth planes: 0 = far mist wisps (0.35x), 1 = mid wind-curled (0.60x), 2 = near bokeh (1.05x)
+      const depthLayer = i % 5 === 0 ? 0 : i % 5 === 4 ? 2 : 1;
+      this.particles.push(this._makeParticle(type, Math.random(), depthLayer));
     }
   }
 
-  _makeParticle(type, yRatio = Math.random()) {
+  _makeParticle(type, yRatio = Math.random(), depthLayer = 1) {
     const x = Math.random();
-    const size = 2 + Math.random() * 4.5;
+    const baseSize = depthLayer === 0 ? 10 + Math.random() * 14 : depthLayer === 2 ? 5.5 + Math.random() * 5 : 2 + Math.random() * 4.5;
+    const parallaxFactor = depthLayer === 0 ? 0.35 : depthLayer === 2 ? 1.05 : 0.60;
     return {
       x,
       y: yRatio,
-      size,
-      // 50% slower ambient particle motion for deliberate, theatrical atmosphere
-      speedY: (0.02 + Math.random() * 0.06) * 0.5,
-      speedX: (Math.random() - 0.5) * 0.015,
+      size: baseSize,
+      depthLayer,
+      parallaxFactor,
+      speedY: (0.02 + Math.random() * 0.055) * (depthLayer === 0 ? 0.25 : depthLayer === 2 ? 0.72 : 0.5),
+      speedX: (Math.random() - 0.5) * (depthLayer === 0 ? 0.008 : 0.016),
       phase: Math.random() * Math.PI * 2,
-      alpha: 0.25 + Math.random() * 0.5,
+      alpha: depthLayer === 0 ? 0.09 + Math.random() * 0.08 : depthLayer === 2 ? 0.16 + Math.random() * 0.2 : 0.26 + Math.random() * 0.45,
       rot: Math.random() * Math.PI * 2,
       rotSpeed: (Math.random() - 0.5) * 1.1,
       type,
@@ -496,7 +555,7 @@ export class CantoStage {
   }
 
   _loop(now) {
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+    const dt = clampDt(now, this.lastFrameTime, 0.05);
     this.lastFrameTime = now;
     this.ambientTime += dt;
 
@@ -507,20 +566,50 @@ export class CantoStage {
   }
 
   _update(dt) {
+    const isDiving = Boolean(this.dive);
     let diveProgressNow = 0;
+
+    // Continuously damped readability vignette (0.62–0.72 ANSWERING -> 0.16 DIVING)
+    const targetVignette = isDiving ? 0.16 : (this.activeCanto?.fx?.vignetteOpacity ?? 0.62);
+    this.vignetteOpacity = damp(this.vignetteOpacity, targetVignette, isDiving ? 4.6 : 3.2, dt);
+    this.vignetteEl.style.setProperty('--vignette-live', this.vignetteOpacity.toFixed(3));
+
+    // Subtle cinematic camera depth-zoom (1.00 -> 1.035 during dive, suppressed when reduced)
+    const targetZoom = isDiving && !this.reducedMotion ? 1.035 : 1.0;
+    this.cameraZoom = damp(this.cameraZoom, targetZoom, isDiving ? 3.8 : 3.0, dt);
+
     if (this.dive) {
       this.dive.elapsed += dt * 1000;
       const t = Math.min(1, this.dive.elapsed / this.dive.duration);
       diveProgressNow = t;
       const eased = diveEase(t);
 
-      this.worldScrollY = this.dive.startScrollY + this.dive.scrollDist * eased;
-      // Anchor feet comfortably near lower-middle viewport (0.50 -> 0.565 -> 0.50 shifted +0.06 so full tall sprite shows cleanly)
-      this.sinnerYPct = computeDiveSinnerYPct(t) + 0.06;
+      // Exponentially smooth scroll tracking that lands cleanly on startScrollY + scrollDist
+      const desiredScrollY = this.dive.startScrollY + this.dive.scrollDist * eased;
+      const scrollLambda = t < 0.18 ? 4.2 : t > 0.85 ? 10.0 : 5.5;
+      this.worldScrollY = t >= 0.995 ? this.dive.startScrollY + this.dive.scrollDist : damp(this.worldScrollY, desiredScrollY, scrollLambda, dt);
 
-      // Discrete GMS walk frame cadence (320ms per beat: idle -> walk1 -> idle -> walk2)
+      // 200ms subtle anticipation knee/shoulder dip at dive onset
+      if (this.dive.elapsed < 200) {
+        this.anticipationDip = Math.sin((this.dive.elapsed / 200) * Math.PI) * 5.5;
+      } else {
+        this.anticipationDip = damp(this.anticipationDip, 0, 10, dt);
+      }
+
+      // Anchor feet comfortably near lower-middle viewport
+      this.sinnerYPct = damp(this.sinnerYPct, computeDiveSinnerYPct(t) + 0.06, 9, dt);
+
+      // Discrete GMS walk beats (320ms) with soft 140ms visual cross-blend
       const frame = getWalkFrameAtElapsed(this.dive.elapsed, WALK_FRAME_MS);
-      this.currentPose = frame.pose;
+      if (frame.pose !== this.currentPose) {
+        this.prevPose = this.currentPose;
+        this.currentPose = frame.pose;
+        this.poseBlendAge = 0;
+      }
+      this.poseBlendAge = Math.min(0.14, this.poseBlendAge + dt);
+
+      const targetStride = frame.pose === 'walk1' ? -1 : frame.pose === 'walk2' ? 1 : 0;
+      this.visualStride = damp(this.visualStride, targetStride, 18, dt);
 
       if (frame.stepCount !== this.lastStepCount) {
         this.lastStepCount = frame.stepCount;
@@ -540,23 +629,34 @@ export class CantoStage {
       }
 
       // Sync flanking Threat Scale & fire ascending gate chimes
-      this.threatScale.update(dt, { isDiving: true, diveProgress: diveProgressNow });
+      this.threatScale.update(dt, {
+        isDiving: true,
+        diveProgress: diveProgressNow,
+        diveElapsedMs: this.dive.elapsed,
+      });
 
       if (t >= 1) {
         const doneCb = this.dive.onComplete;
+        this.worldScrollY = this.dive.startScrollY + this.dive.scrollDist;
         this.depthMeters = this.dive.targetDepth;
         this.threatScale.finishDive();
         this.dive = null;
         this.phase = 'ANSWERING';
         this.sinnerYPct = 0.56;
+        this.prevPose = this.currentPose;
         this.currentPose = 'idle';
+        this.poseBlendAge = 0;
+        this.anticipationDip = 0;
         this.goldenAura = false;
         this.containerEl.dataset.phase = 'ANSWERING';
         this._applyVignetteForCanto(this.activeCanto, false);
         if (doneCb) doneCb();
       }
     } else {
-      this.sinnerYPct = 0.56;
+      this.sinnerYPct = damp(this.sinnerYPct, 0.56, 6, dt);
+      this.visualStride = damp(this.visualStride, 0, 12, dt);
+      this.anticipationDip = damp(this.anticipationDip, 0, 12, dt);
+      this.poseBlendAge = Math.min(0.14, this.poseBlendAge + dt);
       this.currentPose = 'idle';
       this.threatScale.update(dt, { isDiving: false, diveProgress: 0 });
     }
@@ -569,7 +669,7 @@ export class CantoStage {
       }
     }
 
-    // 3. Crossfade timer (1600ms)
+    // 3. Dual-buffer Canto crossfade timer (1800ms)
     if (this.crossfade) {
       this.crossfade.elapsed += dt * 1000;
       if (this.crossfade.elapsed >= this.crossfade.duration) {
@@ -585,27 +685,29 @@ export class CantoStage {
       }
     }
 
-    // 5. Ambient particles (50% slower drift & gentle upward push during DIVING)
-    const divingBoost = this.phase === 'DIVING' ? -0.175 : 0;
+    // 5. 3-Depth Environmental Particle Physics
+    const motionMult = this.reducedMotion ? 0.4 : 1.0;
+    const divingBase = isDiving ? -0.19 : 0;
     for (const p of this.particles) {
-      p.phase += dt * 0.85;
-      p.rot += dt * p.rotSpeed;
+      p.phase += dt * (p.depthLayer === 0 ? 0.45 : 0.85) * motionMult;
+      p.rot += dt * p.rotSpeed * motionMult;
       let vy = p.speedY;
       if (p.type === 'ash-spores' || p.type === 'embers-nails' || p.type === 'smoke-embers') {
         vy = -p.speedY * 0.65;
       } else if (p.type === 'rain-shards') {
         vy = p.speedY * 4.4;
       } else if (p.type === 'sun-dust-motes') {
-        vy = p.speedY * 0.2;
+        vy = p.speedY * 0.22;
       }
-      p.y += (vy + divingBoost) * dt;
-      p.x += (p.speedX + Math.sin(p.phase) * 0.004) * dt;
+      const curl = Math.sin(p.phase + p.y * 5.0) * (p.depthLayer === 1 ? 0.008 : 0.003);
+      p.y += (vy + divingBase * p.parallaxFactor) * dt * motionMult;
+      p.x += (p.speedX + curl) * dt * motionMult;
 
-      if (p.y < -0.05) {
-        p.y = 1.04;
+      if (p.y < -0.06) {
+        p.y = 1.05;
         p.x = Math.random();
-      } else if (p.y > 1.06) {
-        p.y = -0.04;
+      } else if (p.y > 1.07) {
+        p.y = -0.05;
         p.x = Math.random();
       }
       if (p.x < -0.05) p.x = 1.04;
@@ -618,24 +720,63 @@ export class CantoStage {
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
+    // Cinematic camera depth zoom anchored at center viewport
+    if (Math.abs(this.cameraZoom - 1) > 0.0005) {
+      ctx.translate(this.width * 0.5, this.height * 0.5);
+      ctx.scale(this.cameraZoom, this.cameraZoom);
+      ctx.translate(-this.width * 0.5, -this.height * 0.5);
+    }
+
     if (this.crossfade) {
       const progress = Math.min(1, this.crossfade.elapsed / this.crossfade.duration);
       const alpha = smoothstep(progress);
 
-      this._renderScene(ctx, this.crossfade.from);
+      // Outgoing scene (Sinner recedes softly into shadow)
+      this._renderScene(ctx, this.crossfade.from, { sinnerAlpha: 1 - alpha * 0.85, sinnerShiftY: -alpha * 14 });
 
+      // Incoming scene rendered into offscreen buffer (Sinner steps forward out of mist)
       const bCtx = this.bufferCtx;
       bCtx.save();
       bCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       bCtx.clearRect(0, 0, this.width, this.height);
-      this._renderScene(bCtx, this.crossfade.to);
+      this._renderScene(bCtx, this.crossfade.to, { sinnerAlpha: alpha, sinnerShiftY: (1 - alpha) * 16 });
       bCtx.restore();
 
+      // Composite incoming buffer with rising smooth opacity
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(this.bufferCanvas, 0, 0);
       ctx.restore();
+
+      // Rising Abyssal Mist & Golden Book-Ash Curtain sweeping across canvas midpoint
+      if (!this.reducedMotion) {
+        const curtainY = this.height * (1.18 - progress * 1.36);
+        const bandH = Math.max(120, this.height * 0.24);
+        const bandAlpha = Math.sin(progress * Math.PI) * 0.72;
+        const mistGrad = ctx.createLinearGradient(0, curtainY - bandH, 0, curtainY + bandH);
+        mistGrad.addColorStop(0, 'rgba(11, 9, 7, 0)');
+        mistGrad.addColorStop(0.38, `rgba(19, 14, 10, ${bandAlpha * 0.8})`);
+        mistGrad.addColorStop(0.5, `rgba(229, 195, 120, ${bandAlpha * 0.36})`);
+        mistGrad.addColorStop(0.62, `rgba(15, 11, 8, ${bandAlpha * 0.75})`);
+        mistGrad.addColorStop(1, 'rgba(11, 9, 7, 0)');
+        ctx.save();
+        ctx.fillStyle = mistGrad;
+        ctx.fillRect(0, curtainY - bandH, this.width, bandH * 2);
+
+        for (const sp of this.curtainSparks) {
+          const sx = ((sp.x + sp.drift * progress) % 1 + 1) % 1 * this.width;
+          const sy = curtainY + sp.yOff * (1 - progress * 0.35);
+          ctx.globalAlpha = sp.alpha * Math.sin(progress * Math.PI);
+          ctx.fillStyle = '#f6e3ae';
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(progress * 4 + sp.x * 6);
+          ctx.fillRect(-sp.size * 0.5, -sp.size * 0.5, sp.size, sp.size * 1.25);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
     } else {
       this._renderScene(ctx, this.activeCanto);
     }
@@ -643,26 +784,56 @@ export class CantoStage {
     ctx.restore();
   }
 
-  _renderScene(ctx, canto) {
+  _renderScene(ctx, canto, { sinnerAlpha = 1, sinnerShiftY = 0 } = {}) {
     const w = this.width;
     const h = this.height;
-    const offsets = computeParallaxOffsets(this.worldScrollY);
+    const off = computeSevenPassOffsets(this.worldScrollY);
     const feetY = this.sinnerYPct * h + 58;
     const isDiving = Boolean(this.dive);
     const diveProgress = this.dive ? Math.min(1, this.dive.elapsed / this.dive.duration) : 0;
 
     ctx.clearRect(0, 0, w, h);
 
-    // Plane 1: Abyssal Skybox & Monumental Vista (0.10x)
-    this._drawPlane1Skybox(ctx, canto, w, h, offsets.sky);
+    const paintedPlate = this.assets.getCustomUrl(canto.assets?.paintedPlateUrl || canto.assets?.farBackgroundUrl);
 
-    // Plane 2: Multi-Story Distant Megastructures + Atmospheric Depth Fog (0.24x)
-    this._drawPlane2Megastructure(ctx, canto, w, h, offsets.mega);
+    // Pass 1: Multi-stop atmospheric vault / skybox + anti-banding dither (0.08x)
+    drawPass1Vault(ctx, canto, w, h, off.vault, {
+      time: this.ambientTime,
+      atlas: this.atlas,
+      paintedPlate,
+    });
 
-    // Plane 3: Textured Central Descent Spine (0.42x, locked 1:1 with Threat Scale)
-    this._drawPlane3WalkSpine(ctx, canto, w, h, offsets.spine);
+    // Pass 2: Far monumental landmarks with atmospheric perspective (0.16x)
+    if (!paintedPlate) {
+      drawPass2Landmarks(ctx, canto, w, h, off.landmarks, {
+        time: this.ambientTime,
+        atlas: this.atlas,
+      });
+    }
 
-    // World-locked footsteps on Plane 3
+    // Pass 3: Mid-far repeating colonnades & depth fog band (0.28x)
+    drawPass3ColonnadesAndFog(ctx, canto, w, h, off.colonnade, {
+      atlas: this.atlas,
+    });
+
+    // Pass 4: Detailed central walkable spine (0.42x, synced 1:1 with Threat Scale)
+    const customTile = this.assets.getCustomUrl(canto.assets?.midTileUrl);
+    if (customTile) {
+      const scale = w / customTile.naturalWidth;
+      const th = Math.max(80, customTile.naturalHeight * scale);
+      tileLoop(off.spine, th, h, (y) => {
+        ctx.drawImage(customTile, 0, y, w, th);
+      });
+    } else {
+      drawPass4WalkSpine(ctx, canto, w, h, off.spine, {
+        time: this.ambientTime,
+        atlas: this.atlas,
+        footsteps: this.footsteps,
+        worldScrollY: this.worldScrollY,
+      });
+    }
+
+    // World-locked footsteps on Pass 4
     this._drawFootsteps(ctx, canto, w);
 
     // Flanking Dual-Sided Library of Ruina Threat Calibration Scale
@@ -676,54 +847,35 @@ export class CantoStage {
     });
 
     // Focused GMS-proportioned Sinner (anchored bottom-center)
-    this._drawSinner(ctx, canto, w, h);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, sinnerAlpha));
+    this._drawSinner(ctx, canto, w, h, sinnerShiftY);
+    ctx.restore();
 
-    // Plane 4: Flanking Inner Props & Volumetric Lighting/Mist (0.58x)
-    this._drawPlane4FlankingPropsAndVolumetrics(ctx, canto, w, h, offsets.props);
+    // Pass 5: Cast shadow gobos (`multiply`) & volumetric god-rays (`screen`) (0.50x)
+    drawPass5GobosAndVolumetrics(ctx, canto, w, h, off.lighting, {
+      time: this.ambientTime,
+      isDiving,
+    });
 
-    // Plane 5: Ornate Foreground Framing Pillars, Category Accents & Ambient Particles (0.82x)
-    this._drawPlane5ForegroundAndCategoryAccents(ctx, canto, w, h, offsets.fore);
+    // Pass 6: 3-depth environmental particles (0.35x far / 0.60x mid / 1.05x near)
     this._drawAmbientParticles(ctx, canto, w, h);
-  }
 
-  // ===========================================================================
-  // PLANES 1–3 (0.10x Skybox, 0.24x Megastructure, 0.42x Walk Spine)
-  // ===========================================================================
-  _drawPlane1Skybox(ctx, canto, w, h, offsetY) {
-    const customImg = this.assets.getCustomUrl(canto.assets?.farBackgroundUrl);
-    if (customImg) {
-      const scale = Math.max(w / customImg.naturalWidth, h / customImg.naturalHeight);
-      const dw = customImg.naturalWidth * scale;
-      const dh = customImg.naturalHeight * scale;
-      const dy = -((offsetY % dh) + dh) % dh;
-      ctx.drawImage(customImg, (w - dw) / 2, dy, dw, dh);
-      if (dy > 0) ctx.drawImage(customImg, (w - dw) / 2, dy - dh, dw, dh);
-      return;
-    }
-    drawPlane1Skybox(ctx, canto, w, h, offsetY, {
-      time: this.ambientTime,
-      phase: this.phase,
-    });
-  }
-
-  _drawPlane2Megastructure(ctx, canto, w, h, offsetY) {
-    if (this.assets.getCustomUrl(canto.assets?.farBackgroundUrl)) return;
-    drawPlane2Megastructure(ctx, canto, w, h, offsetY);
-  }
-
-  _drawPlane3WalkSpine(ctx, canto, w, h, offsetY) {
-    const customTile = this.assets.getCustomUrl(canto.assets?.midTileUrl);
-    if (customTile) {
-      const scale = w / customTile.naturalWidth;
-      const th = Math.max(80, customTile.naturalHeight * scale);
-      tileLoop(offsetY, th, h, (y) => {
-        ctx.drawImage(customTile, 0, y, w, th);
+    // Pass 7: Ornate rim-lit foreground framing & category accents (0.82x)
+    const customFg = this.assets.getCustomUrl(canto.assets?.foregroundUrl);
+    if (customFg) {
+      const scale = w / customFg.naturalWidth;
+      const th = Math.max(80, customFg.naturalHeight * scale);
+      tileLoop(off.foreground, th, h, (y) => {
+        ctx.drawImage(customFg, 0, y, w, th);
       });
-      return;
+    } else {
+      drawPass7RimLitForeground(ctx, canto, w, h, off.foreground, {
+        time: this.ambientTime,
+        activeCategoryId: this.activeCategoryId,
+        lockedCantoId: this.lockedCantoId,
+      });
     }
-    drawPlane3WalkSpine(ctx, canto, w, h, offsetY, {
-      time: this.ambientTime,
-    });
   }
 
   // ===========================================================================
@@ -734,7 +886,7 @@ export class CantoStage {
     for (const fx of this.footsteps) {
       const p = fx.age / fx.maxAge;
       const alpha = Math.max(0, 1 - p);
-      const y = fx.spawnScreenY - (this.worldScrollY - fx.spawnWorldY) * PARALLAX_SPEEDS.SPINE;
+      const y = fx.spawnScreenY - (this.worldScrollY - fx.spawnWorldY) * 0.42;
 
       ctx.save();
       switch (fx.type) {
@@ -879,7 +1031,7 @@ export class CantoStage {
   // FOCUSED SINNER RIG — Official GMS Sprites + Tall 1:2.3 Painted Fallback
   // Anchored strictly at bottom-center (0, 0 = feet). Don Quixote normalized 1.28x.
   // ===========================================================================
-  _drawSinner(ctx, canto, w, h) {
+  _drawSinner(ctx, canto, w, h, extraShiftY = 0) {
     const isDiving = this.phase === 'DIVING';
     const rawId = canto.sinnerId || 'gregor';
     const spriteKey = rawId === 'meursault' && this.useMeursaultPast ? 'meursault-past' : rawId;
@@ -907,18 +1059,19 @@ export class CantoStage {
     }
 
     const baseX = w * 0.5 + staggerX;
-    // Foot anchor position near center-lower screen so tall 1:2.3 silhouettes breathe nicely
-    const feetY = this.sinnerYPct * h + 58;
+    const feetY = this.sinnerYPct * h + 58 + extraShiftY;
 
-    // 4.0s idle breathing sine loop; subtle crisp 3px lift during discrete walk1/walk2 steps
-    const breathPhase = (this.ambientTime * Math.PI * 2) / IDLE_BREATH_PERIOD_S;
-    const isStepping = isDiving && (this.currentPose === 'walk1' || this.currentPose === 'walk2');
+    // 4.0s idle breathing sine loop; continuous stride-bob + 200ms anticipation dip while diving
+    const breathPhase = (this.ambientTime * Math.PI * 2) / 4.0;
+    const diveStridePhase = this.dive ? (this.dive.elapsed / WALK_FRAME_MS) * Math.PI : 0;
     const bob = isDiving
-      ? (isStepping ? -3.5 : 0)
+      ? (-Math.abs(Math.sin(diveStridePhase)) * 4.2 + this.anticipationDip)
       : Math.sin(breathPhase) * 2.5;
+    const squashY = isDiving && this.anticipationDip > 0.5 ? 1 - (this.anticipationDip / 5.5) * 0.032 : 1.0;
 
-    // Soft elliptical ground contact shadow (+ elongated sunlit shadow for Canto X)
-    const shadowScale = isDiving ? (isStepping ? 0.94 : 1.04) : 1 + Math.sin(breathPhase) * 0.04;
+    // Dynamic ground contact shadow scaled to stride height & anticipation dip
+    const liftRatio = Math.max(0, Math.min(1, (-bob + 2) / 8));
+    const shadowScale = isDiving ? (1.06 - liftRatio * 0.14 + (this.anticipationDip / 5.5) * 0.08) : 1 + Math.sin(breathPhase) * 0.04;
     ctx.save();
     ctx.fillStyle = canto.id === 'canto-10' ? 'rgba(15, 23, 42, 0.56)' : 'rgba(0, 0, 0, 0.52)';
     ctx.beginPath();
@@ -953,19 +1106,24 @@ export class CantoStage {
       const idx = this.currentPose === 'walk1' ? 1 % walkAsset.length : this.currentPose === 'walk2' ? 2 % walkAsset.length : 0;
       const img = this.assets.getCustomUrl(walkAsset[idx]);
       if (img) {
-        this._drawSpriteBottomCenter(ctx, img, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash);
+        this._drawSpriteBottomCenter(ctx, img, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash, 1, squashY);
         return;
       }
     } else if (!isDiving && idleOverride) {
-      this._drawSpriteBottomCenter(ctx, idleOverride, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash);
+      this._drawSpriteBottomCenter(ctx, idleOverride, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash, 1, squashY);
       return;
     }
 
-    // 2. Check official GMS Sisyphe Mode 2D sprites (local manifest or single remote probe)
-    const poseFile = this.currentPose === 'walk1' ? spec.walk1 : this.currentPose === 'walk2' ? spec.walk2 : spec.idle;
-    const gmsImg = this.assets.getGmsSprite(poseFile);
-    if (gmsImg) {
-      this._drawSpriteBottomCenter(ctx, gmsImg, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash);
+    // 2. Official GMS Sisyphe Mode 2D sprites with 140ms dual-frame cross-blend
+    const poseToFile = (p) => (p === 'walk1' ? spec.walk1 : p === 'walk2' ? spec.walk2 : spec.idle);
+    const curImg = this.assets.getGmsSprite(poseToFile(this.currentPose));
+    if (curImg) {
+      const blendT = Math.min(1, this.poseBlendAge / 0.14);
+      const prevImg = this.prevPose !== this.currentPose ? this.assets.getGmsSprite(poseToFile(this.prevPose)) : null;
+      if (prevImg && blendT < 1) {
+        this._drawSpriteBottomCenter(ctx, prevImg, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash, 1 - blendT, squashY);
+      }
+      this._drawSpriteBottomCenter(ctx, curImg, baseX, feetY + bob, baseTallH * spec.heightScale, staggerLean, staggerFlash, blendT, squashY);
       return;
     }
 
@@ -978,6 +1136,8 @@ export class CantoStage {
       feetY: feetY + bob,
       bodyH: Math.round(baseTallH * 0.94),
       pose: this.currentPose,
+      visualStride: this.visualStride,
+      squashY,
       breathPhase,
       staggerLean,
       staggerFlash,
@@ -985,13 +1145,15 @@ export class CantoStage {
     });
   }
 
-  _drawSpriteBottomCenter(ctx, img, x, feetY, targetH, lean, flash) {
+  _drawSpriteBottomCenter(ctx, img, x, feetY, targetH, lean, flash, alpha = 1, squashY = 1) {
     const scale = targetH / img.naturalHeight;
     const dw = img.naturalWidth * scale;
     const dh = targetH;
     ctx.save();
+    ctx.globalAlpha *= alpha;
     ctx.translate(x, feetY);
     ctx.rotate(lean);
+    ctx.scale(squashY < 1 ? 1 + (1 - squashY) * 0.5 : 1, squashY);
     ctx.drawImage(img, -dw / 2, -dh, dw, dh);
     if (flash > 0) {
       ctx.globalCompositeOperation = 'source-atop';
@@ -1002,15 +1164,16 @@ export class CantoStage {
   }
 
   _drawGmsPaintedSinner(ctx, opts) {
-    const { spriteKey, rig, x, feetY, bodyH, pose, breathPhase, staggerLean, staggerFlash, isDiving } = opts;
-    const isStepping = isDiving && (pose === 'walk1' || pose === 'walk2');
+    const { spriteKey, rig, x, feetY, bodyH, pose, visualStride = 0, squashY = 1, breathPhase, staggerLean, staggerFlash, isDiving } = opts;
+    const isStepping = isDiving && (pose === 'walk1' || pose === 'walk2' || Math.abs(visualStride) > 0.15);
     // All coords normalized around a 148px-tall tall 1:2.3 figure with feet at (0, 0)
     const s = bodyH / 148;
-    const stepL = pose === 'walk1' ? -8 : pose === 'walk2' ? 6 : 0;
-    const stepR = pose === 'walk2' ? -8 : pose === 'walk1' ? 6 : 0;
-    const armL = pose === 'walk1' ? 0.14 : pose === 'walk2' ? -0.14 : 0.02;
-    const armR = pose === 'walk1' ? -0.14 : pose === 'walk2' ? 0.14 : -0.02;
-    const sway = pose === 'walk1' ? -0.025 : pose === 'walk2' ? 0.025 : Math.sin(breathPhase) * 0.008;
+    const stride = isDiving ? visualStride : 0;
+    const stepL = stride * 7.5;
+    const stepR = -stride * 7.5;
+    const armL = -stride * 0.15 + (isDiving ? 0 : 0.02);
+    const armR = stride * 0.15 + (isDiving ? 0 : -0.02);
+    const sway = stride * 0.026 + Math.sin(breathPhase) * 0.008;
 
     // Distinct per-Sinner palette overrides (including Meursault Past white/slate N Corp uniform)
     const palettes = {
@@ -1036,7 +1199,8 @@ export class CantoStage {
 
     ctx.save();
     ctx.translate(x, feetY);
-    ctx.scale(s, s);
+    const sx = squashY < 1 ? s * (1 + (1 - squashY) * 0.5) : s;
+    ctx.scale(sx, s * squashY);
     ctx.rotate(staggerLean + sway);
 
     // Subtle crisp outline pass style matching painted 2D GMS sprites
@@ -1456,33 +1620,7 @@ export class CantoStage {
   }
 
   // ===========================================================================
-  // PLANES 4 & 5 (0.58x Props & Volumetrics, 0.82x Foreground Pillars & Accents)
-  // ===========================================================================
-  _drawPlane4FlankingPropsAndVolumetrics(ctx, canto, w, h, offsetY) {
-    drawPlane4FlankingProps(ctx, canto, w, h, offsetY, {
-      time: this.ambientTime,
-    });
-  }
-
-  _drawPlane5ForegroundAndCategoryAccents(ctx, canto, w, h, offsetY) {
-    const customFg = this.assets.getCustomUrl(canto.assets?.foregroundUrl);
-    if (customFg) {
-      const scale = w / customFg.naturalWidth;
-      const th = Math.max(80, customFg.naturalHeight * scale);
-      tileLoop(offsetY, th, h, (y) => {
-        ctx.drawImage(customFg, 0, y, w, th);
-      });
-      return;
-    }
-    drawPlane5Foreground(ctx, canto, w, h, offsetY, {
-      time: this.ambientTime,
-      activeCategoryId: this.activeCategoryId,
-      lockedCantoId: this.lockedCantoId,
-    });
-  }
-
-  // ===========================================================================
-  // AMBIENT PARTICLE LOOP
+  // PASS 6 — 3-DEPTH ENVIRONMENTAL PARTICLE PHYSICS (0.35x / 0.60x / 1.05x)
   // ===========================================================================
   _drawAmbientParticles(ctx, canto, w, h) {
     for (const p of this.particles) {
@@ -1491,8 +1629,35 @@ export class CantoStage {
       ctx.save();
       ctx.globalAlpha = p.alpha;
       ctx.translate(px, py);
-      ctx.rotate(p.rot);
 
+      // Far depth layer (0.35x): drifting soft mist wisps
+      if (p.depthLayer === 0) {
+        const g = ctx.createRadialGradient(0, 0, 1, 0, 0, p.size * 2.2);
+        g.addColorStop(0, canto.palette.accent);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.size * 2.2, p.size * 0.9, p.rot * 0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+
+      // Near depth layer (1.05x): soft-focus bokeh motes
+      if (p.depthLayer === 2) {
+        const g = ctx.createRadialGradient(0, 0, 0.5, 0, 0, p.size * 1.35);
+        g.addColorStop(0, p.type === 'sun-dust-motes' ? '#fef3c7' : canto.palette.highlight || canto.palette.accent);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 1.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+
+      // Mid depth layer (0.60x): signature Canto particles
+      ctx.rotate(p.rot);
       switch (p.type) {
         case 'ash-spores':
           ctx.fillStyle = '#c4a484';

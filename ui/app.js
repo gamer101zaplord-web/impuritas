@@ -35,11 +35,18 @@ import {
   updateCategoryBestStats,
 } from '../engine/game.js';
 import { getDiveDurationMs } from '../engine/diveMath.js';
+import {
+  animateCounter,
+  loadMotionReduced,
+  saveMotionReduced,
+  applyMotionDataset,
+} from '../engine/motion.js';
 import { CATEGORIES, DEFAULT_CATEGORY_ID, getCategoryById } from '../data/categories.js';
 import { CANTO_THEMES } from '../data/cantos.js';
 import { CantoStage } from './cantoStage.js';
 import { RuinaAudioEngine } from '../engine/ruinaAudio.js';
 import { RuinaVfxManager } from './ruinaVfx.js';
+import { RuinaPresence } from './ruinaPresence.js';
 
 const STORAGE_KEY_CANTO_LOCK = 'impuritas_canto_lock_v1';
 const STORAGE_KEY_CATEGORY = 'impuritas_category_v1';
@@ -54,16 +61,21 @@ const state = {
   results: [],
   totalPoints: 0,
   totalDepth: 0,
+  lastDisplayedPoints: 0,
+  lastDisplayedDepth: 0,
   timerRemaining: SECONDS_PER_PROMPT,
   timerHandle: null,
+  timerRafHandle: null,
   phase: 'HOME', // HOME | ANSWERING | ROLLING | DIVING | REVEAL | RESULTS
   lockedCantoId: 'auto',
   meursaultPast: false,
+  reducedMotion: false,
   gamemodeOpen: false,
   promptStaggerCount: 0,
   runGeneration: 0,
   pendingDiveReveal: null,
   activeDieTimer: null,
+  curtainTimer: null,
   pendingSuggestion: null,
   pendingSuggestionRaw: '',
 };
@@ -77,6 +89,8 @@ const els = {
   headerCategoryBadge: $('header-category-badge'),
   categoryTabs: $('category-tabs'),
   homeCategoryEyebrow: $('home-category-eyebrow'),
+  heroCard: document.querySelector('.hero-card'),
+  promptCard: document.querySelector('.prompt-card'),
   cantoTitle: $('canto-title'),
   cantoMeta: $('canto-meta'),
   cantoSelect: $('canto-select'),
@@ -87,12 +101,15 @@ const els = {
   dossierOrigin: $('dossier-origin'),
   dossierNotes: $('dossier-notes'),
   btnMeursaultVariant: $('btn-meursault-variant'),
+  btnMotionToggle: $('btn-motion-toggle'),
   btnAudioToggle: $('btn-audio-toggle'),
   audioIconOn: $('audio-icon-on'),
   audioIconOff: $('audio-icon-off'),
   diveHud: $('dive-hud'),
   diveHudText: $('dive-hud-text'),
+  diveHudDepth: $('dive-hud-depth'),
   btnSkipDive: $('btn-skip-dive'),
+  receptionCurtain: $('reception-curtain'),
   stageMain: document.querySelector('.stage'),
 
   viewHome: $('view-home'),
@@ -153,6 +170,7 @@ const els = {
 
 const audioEngine = new RuinaAudioEngine();
 const vfx = new RuinaVfxManager(els.vfxLayer);
+const presence = new RuinaPresence();
 let cantoStage = null;
 
 function formatDateLabel(dateKey) {
@@ -206,7 +224,53 @@ function saveSelectedCategory(catId) {
   }
 }
 
-function updateCategoryVisuals() {
+function updateMotionUi() {
+  applyMotionDataset(state.reducedMotion);
+  if (els.btnMotionToggle) {
+    els.btnMotionToggle.textContent = state.reducedMotion ? 'Motion: Reduced' : 'Motion: Full';
+    els.btnMotionToggle.setAttribute('aria-pressed', String(state.reducedMotion));
+  }
+  if (cantoStage) {
+    cantoStage.setReducedMotion(state.reducedMotion);
+  }
+}
+
+function triggerCategoryVeilAndCrestMorph() {
+  const card = state.phase === 'HOME' ? els.heroCard : els.promptCard;
+  if (card) {
+    card.classList.remove('is-veil-sweeping');
+    void card.offsetWidth;
+    card.classList.add('is-veil-sweeping');
+    setTimeout(() => card.classList.remove('is-veil-sweeping'), 500);
+  }
+  if (els.appShell) {
+    els.appShell.classList.remove('is-crest-morphing');
+    void els.appShell.offsetWidth;
+    els.appShell.classList.add('is-crest-morphing');
+    setTimeout(() => els.appShell.classList.remove('is-crest-morphing'), 480);
+  }
+  audioEngine.playPageVeil();
+}
+
+function updateCategoryTabGlider() {
+  if (!els.categoryTabs) return;
+  const glider = els.categoryTabs.querySelector('.category-tab-glider');
+  const activeBtn = els.categoryTabs.querySelector('.category-tab.is-active');
+  if (!glider || !activeBtn) return;
+
+  const left = activeBtn.offsetLeft;
+  const top = activeBtn.offsetTop;
+  const w = activeBtn.offsetWidth;
+  const h = activeBtn.offsetHeight;
+  if (w === 0 || h === 0) return;
+
+  glider.style.width = `${w}px`;
+  glider.style.height = `${h}px`;
+  glider.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+  glider.style.opacity = '1';
+}
+
+function updateCategoryVisuals({ animateSwitch = false } = {}) {
   const cat = getCategoryById(state.categoryId);
   if (els.appShell) els.appShell.dataset.category = cat.id;
   if (els.headerCategoryBadge) {
@@ -217,6 +281,7 @@ function updateCategoryVisuals() {
   }
   if (cantoStage) cantoStage.setActiveCategory(cat.id);
   renderCategoryTabs();
+  if (animateSwitch) triggerCategoryVeilAndCrestMorph();
 }
 
 function renderCategoryTabs() {
@@ -228,7 +293,18 @@ function renderCategoryTabs() {
     state.phase === 'REVEAL';
 
   els.categoryTabs.classList.toggle('is-locked', isLocked);
-  els.categoryTabs.innerHTML = '';
+
+  // Preserve glider element across re-renders so CSS transform glides smoothly!
+  let glider = els.categoryTabs.querySelector('.category-tab-glider');
+  if (!glider) {
+    glider = document.createElement('span');
+    glider.className = 'category-tab-glider';
+    glider.setAttribute('aria-hidden', 'true');
+  }
+
+  // Remove old tab buttons only (leaving glider attached)
+  els.categoryTabs.querySelectorAll('.category-tab').forEach((n) => n.remove());
+  if (!glider.parentNode) els.categoryTabs.appendChild(glider);
 
   for (const cat of CATEGORIES) {
     const stats = loadStats(cat.id);
@@ -260,7 +336,7 @@ function renderCategoryTabs() {
       audioEngine.playClick();
       state.categoryId = cat.id;
       saveSelectedCategory(cat.id);
-      updateCategoryVisuals();
+      updateCategoryVisuals({ animateSwitch: true });
       if (state.phase === 'RESULTS') {
         state.phase = 'HOME';
         showView('HOME');
@@ -269,6 +345,12 @@ function renderCategoryTabs() {
     });
 
     els.categoryTabs.appendChild(btn);
+  }
+
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => updateCategoryTabGlider());
+  } else {
+    updateCategoryTabGlider();
   }
 }
 
@@ -330,19 +412,28 @@ function populateRanksModal() {
   }
 }
 
-function showView(viewKey) {
-  els.viewHome.classList.toggle('hidden', viewKey !== 'HOME');
-  els.viewGame.classList.toggle('hidden', viewKey !== 'GAME');
-  els.viewResults.classList.toggle('hidden', viewKey !== 'RESULTS');
+function showView(viewKey, immediate = false) {
+  presence.transitionViews(
+    { HOME: els.viewHome, GAME: els.viewGame, RESULTS: els.viewResults },
+    viewKey,
+    { durationMs: 340, reduced: state.reducedMotion, immediate }
+  );
 }
 
-function setGamemodeOpen(open) {
+function setGamemodeOpen(open, immediate = false) {
   state.gamemodeOpen = Boolean(open);
   if (els.gamemodePanel) {
-    els.gamemodePanel.classList.toggle('hidden', !state.gamemodeOpen);
+    presence.setDrawerPresence(els.gamemodePanel, state.gamemodeOpen, {
+      durationMs: 360,
+      reduced: state.reducedMotion,
+      immediate,
+    });
   }
   if (els.btnGamemode) {
     els.btnGamemode.setAttribute('aria-expanded', String(state.gamemodeOpen));
+  }
+  if (state.gamemodeOpen) {
+    setTimeout(() => updateCategoryTabGlider(), 40);
   }
 }
 
@@ -435,12 +526,20 @@ function stopTimer() {
     clearInterval(state.timerHandle);
     state.timerHandle = null;
   }
+  if (state.timerRafHandle !== null) {
+    cancelAnimationFrame(state.timerRafHandle);
+    state.timerRafHandle = null;
+  }
 }
 
 function clearPendingRoll() {
   if (state.activeDieTimer) {
     clearTimeout(state.activeDieTimer);
     state.activeDieTimer = null;
+  }
+  if (state.curtainTimer) {
+    clearTimeout(state.curtainTimer);
+    state.curtainTimer = null;
   }
 }
 
@@ -452,35 +551,55 @@ function clearPendingSuggestion() {
 function startTimer() {
   stopTimer();
   state.timerRemaining = SECONDS_PER_PROMPT;
-  updateTimerUi();
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let lastSecLabel = SECONDS_PER_PROMPT;
+  updateTimerUi(true);
 
-  const startedAt = Date.now();
-  state.timerHandle = setInterval(() => {
-    const elapsed = (Date.now() - startedAt) / 1000;
+  const tick = (now) => {
+    const elapsed = (now - startedAt) / 1000;
     state.timerRemaining = Math.max(0, SECONDS_PER_PROMPT - elapsed);
-    updateTimerUi();
+    const ratio = state.timerRemaining / SECONDS_PER_PROMPT;
+    els.timerFill.style.setProperty('--timer-progress', ratio.toFixed(4));
+
+    const low = state.timerRemaining <= 7;
+    els.timerFill.classList.toggle('is-low', low);
+    els.promptTimerText.classList.toggle('is-low', low);
+
+    const ceilSec = Math.ceil(state.timerRemaining);
+    if (ceilSec !== lastSecLabel) {
+      lastSecLabel = ceilSec;
+      els.promptTimerText.textContent = `${ceilSec}s`;
+    }
 
     if (state.timerRemaining <= 0) {
       stopTimer();
       lockPromptResult(null, 'timeout', '');
+      return;
     }
-  }, 100);
+    state.timerRafHandle = requestAnimationFrame(tick);
+  };
+
+  state.timerRafHandle = requestAnimationFrame(tick);
 }
 
-function updateTimerUi() {
+function updateTimerUi(forceText = false) {
   const ratio = state.timerRemaining / SECONDS_PER_PROMPT;
-  els.timerFill.style.transform = `scaleX(${ratio})`;
+  els.timerFill.style.setProperty('--timer-progress', ratio.toFixed(4));
   const low = state.timerRemaining <= 7;
   els.timerFill.classList.toggle('is-low', low);
   els.promptTimerText.classList.toggle('is-low', low);
-  els.promptTimerText.textContent = `${Math.ceil(state.timerRemaining)}s`;
+  if (forceText) {
+    els.promptTimerText.textContent = `${Math.ceil(state.timerRemaining)}s`;
+  }
 }
 
-function renderProgressPips() {
+function renderProgressPips(cascade = false) {
   els.progressPips.innerHTML = '';
+  els.progressPips.classList.toggle('is-cascading', cascade);
   for (let i = 0; i < state.prompts.length; i++) {
     const slot = document.createElement('span');
     slot.className = 'emotion-slot';
+    slot.style.setProperty('--slot-idx', String(i));
     const res = state.results[i];
     if (res) {
       if (res.tier.id === 'IMPURITAS' || res.tier.id === 'STAR') {
@@ -505,6 +624,8 @@ function renderProgressPips() {
 function resetStageToIdle() {
   els.stageMain.classList.remove('is-diving');
   els.diveHud.classList.add('hidden');
+  els.receptionCurtain?.classList.add('hidden');
+  els.answerForm?.classList.remove('is-morphing-to-die');
   state.pendingDiveReveal = null;
   if (cantoStage) cantoStage.skipActiveDive();
 }
@@ -554,15 +675,17 @@ function startRun(mode) {
   state.results = [];
   state.totalPoints = 0;
   state.totalDepth = 0;
+  state.lastDisplayedPoints = 0;
+  state.lastDisplayedDepth = 0;
   setGamemodeOpen(false);
   renderHomeStats();
 
   if (cantoStage) cantoStage.setDepth(0);
   showView('GAME');
-  loadCurrentPrompt();
+  loadCurrentPrompt({ cascadeSlots: true });
 }
 
-function loadCurrentPrompt() {
+function loadCurrentPrompt({ cascadeSlots = false } = {}) {
   const prompt = state.prompts[state.currentIndex];
   if (!prompt) {
     finishRun();
@@ -578,7 +701,7 @@ function loadCurrentPrompt() {
   els.diveHud.classList.add('hidden');
   els.hudDepth.textContent = `${state.totalDepth.toLocaleString()}m`;
   els.hudPoints.textContent = String(state.totalPoints);
-  renderProgressPips();
+  renderProgressPips(cascadeSlots);
 
   els.promptIndex.textContent = `Invitation ${state.currentIndex + 1} / ${state.prompts.length}`;
   els.promptCategory.textContent = prompt.category;
@@ -588,14 +711,22 @@ function loadCurrentPrompt() {
   els.answerInput.value = '';
   els.answerInput.disabled = false;
   els.btnSubmit.disabled = false;
-  els.answerForm.classList.remove('hidden');
+  els.answerForm.classList.remove('hidden', 'is-morphing-to-die');
   els.answeringFooter.classList.remove('hidden');
   els.feedbackBox.classList.add('hidden');
   els.feedbackBox.innerHTML = '';
-  els.revealPanel.classList.add('hidden');
+  presence.setDrawerPresence(els.revealPanel, false, { immediate: true });
   els.revealStamp.classList.add('hidden');
 
-  setTimeout(() => els.answerInput.focus(), 40);
+  // Phase D: Turned parchment next invitation reveal (600ms)
+  if (els.promptCard) {
+    els.promptCard.classList.remove('is-dealing-page');
+    void els.promptCard.offsetWidth;
+    els.promptCard.classList.add('is-dealing-page');
+    if (state.currentIndex > 0) audioEngine.playPageVeil();
+  }
+
+  setTimeout(() => els.answerInput.focus(), 60);
   startTimer();
 }
 
@@ -627,12 +758,25 @@ function revealResultCard(payload) {
 
   els.stageMain.classList.remove('is-diving');
   els.diveHud.classList.add('hidden');
-  els.hudDepth.textContent = `${state.totalDepth.toLocaleString()}m`;
-  els.hudPoints.textContent = String(state.totalPoints);
+  animateCounter(els.hudDepth, state.lastDisplayedDepth, state.totalDepth, {
+    durationMs: 750,
+    formatter: (n) => `${Math.round(n).toLocaleString()}m`,
+    reduced: state.reducedMotion,
+  });
+  animateCounter(els.hudPoints, state.lastDisplayedPoints, state.totalPoints, {
+    durationMs: 750,
+    formatter: (n) => String(Math.round(n)),
+    reduced: state.reducedMotion,
+  });
+  state.lastDisplayedPoints = state.totalPoints;
+  state.lastDisplayedDepth = state.totalDepth;
   renderProgressPips();
 
-  els.revealPanel.classList.remove('hidden');
-  els.revealTierBadge.className = getTierSealClass(payload.tier);
+  presence.setDrawerPresence(els.revealPanel, true, {
+    durationMs: 550,
+    reduced: state.reducedMotion,
+  });
+  els.revealTierBadge.className = `${getTierSealClass(payload.tier)} is-sheen-wiping`;
   els.revealTierBadge.textContent = payload.badgeText;
 
   const isDeepCut = payload.tier.id === 'STAR' || payload.tier.id === 'IMPURITAS';
@@ -644,8 +788,16 @@ function revealResultCard(payload) {
 
   if (payload.points > 0) {
     els.revealAnswerName.textContent = payload.displayGuess;
-    els.revealPoints.textContent = `+${payload.points} pts`;
-    els.revealDepth.textContent = `+${payload.depth}m descent`;
+    animateCounter(els.revealPoints, 0, payload.points, {
+      durationMs: 750,
+      formatter: (n) => `+${Math.round(n)} pts`,
+      reduced: state.reducedMotion,
+    });
+    animateCounter(els.revealDepth, 0, payload.depth, {
+      durationMs: 750,
+      formatter: (n) => `+${Math.round(n)}m descent`,
+      reduced: state.reducedMotion,
+    });
   } else {
     els.revealTierBadge.textContent = 'STAGGERED // CITATION REJECTED';
     els.revealAnswerName.textContent = 'STAGGERED // CITATION REJECTED';
@@ -658,7 +810,7 @@ function revealResultCard(payload) {
 
   els.btnNext.textContent =
     state.currentIndex + 1 >= state.prompts.length ? '❖ Open Dossier ❖' : '❖ Turn the Page ❖';
-  setTimeout(() => els.btnNext.focus(), 40);
+  setTimeout(() => els.btnNext.focus(), 60);
 }
 
 function lockPromptResult(answerEntry, reason, submittedText = '', autocorrected = false) {
@@ -667,6 +819,7 @@ function lockPromptResult(answerEntry, reason, submittedText = '', autocorrected
   clearPendingSuggestion();
 
   const gen = state.runGeneration;
+  const prevDepth = state.totalDepth;
   const prompt = state.prompts[state.currentIndex];
   const tier = answerEntry ? resolveTier(answerEntry.tier) : TIERS.MISS;
   const slotIdx = state.currentIndex;
@@ -694,11 +847,11 @@ function lockPromptResult(answerEntry, reason, submittedText = '', autocorrected
 
   els.answerInput.disabled = true;
   els.btnSubmit.disabled = true;
-  els.answerForm.classList.add('hidden');
   els.answeringFooter.classList.add('hidden');
   els.feedbackBox.classList.add('hidden');
 
   if (!answerEntry || tier.points === 0) {
+    els.answerForm.classList.add('hidden');
     audioEngine.playBadAnswer({ level: 3, sinnerId: getActiveSinnerId() });
     vfx.playStaggerImpact(3);
     if (cantoStage) cantoStage.triggerStagger(380);
@@ -706,7 +859,16 @@ function lockPromptResult(answerEntry, reason, submittedText = '', autocorrected
     return;
   }
 
+  // Choreographed Input -> Brass Action Die inward collapse morph (420ms)
   state.phase = 'ROLLING';
+  els.answerForm.classList.add('is-morphing-to-die');
+  setTimeout(() => {
+    if (state.runGeneration === gen && state.phase !== 'ANSWERING') {
+      els.answerForm.classList.add('hidden');
+      els.answerForm.classList.remove('is-morphing-to-die');
+    }
+  }, state.reducedMotion ? 120 : 420);
+
   audioEngine.playDiceRoll();
   vfx.playDiceRollOverlay(tier.points, tier.tone, () => {
     if (state.runGeneration !== gen) return;
@@ -733,6 +895,13 @@ function lockPromptResult(answerEntry, reason, submittedText = '', autocorrected
       els.stageMain.classList.add('is-diving');
       els.diveHud.classList.remove('hidden');
       els.diveHudText.textContent = `Descending +${tier.depth}m · ${tier.fullRankLabel}`;
+      if (els.diveHudDepth) {
+        animateCounter(els.diveHudDepth, prevDepth, state.totalDepth, {
+          durationMs: state.reducedMotion ? 120 : diveMs,
+          formatter: (n) => `${Math.round(n).toLocaleString()}m`,
+          reduced: state.reducedMotion,
+        });
+      }
 
       cantoStage.triggerDive({
         depthDelta: tier.depth,
@@ -804,6 +973,7 @@ function finishRun() {
   clearPendingRoll();
   clearPendingSuggestion();
 
+  const gen = state.runGeneration;
   const cat = getCategoryById(state.categoryId);
   const summary = buildRunSummary({
     mode: state.mode,
@@ -834,15 +1004,29 @@ function finishRun() {
     });
   }
 
-  renderResults(summary);
-  renderHomeStats();
+  // 750ms Reception Complete double-line brass curtain sweep into End-of-Run Dossier
+  const curtainMs = state.reducedMotion ? 160 : 750;
+  audioEngine.playReceptionCompleteCurtain();
+  if (els.receptionCurtain) {
+    els.receptionCurtain.classList.remove('hidden');
+    state.curtainTimer = setTimeout(() => {
+      state.curtainTimer = null;
+      els.receptionCurtain.classList.add('hidden');
+      if (state.runGeneration !== gen) return;
+      renderResults(summary, { animateTotals: true });
+      renderHomeStats();
+    }, curtainMs);
+  } else {
+    renderResults(summary, { animateTotals: true });
+    renderHomeStats();
+  }
 }
 
 function showSavedResults(saved) {
-  renderResults(saved);
+  renderResults(saved, { animateTotals: false });
 }
 
-function renderResults(summary) {
+function renderResults(summary, { animateTotals = false } = {}) {
   state.phase = 'RESULTS';
   showView('RESULTS');
   renderCategoryTabs();
@@ -857,15 +1041,33 @@ function renderResults(summary) {
       : `${cat.roman} · ${cat.label} · Practice Dive Closed`;
   els.resultsRank.textContent = rank.title;
   els.resultsEpithet.textContent = rank.epithet;
-  els.resultsPoints.textContent = `${summary.totalPoints} / ${maxPts}`;
-  els.resultsDepth.textContent = `${summary.totalDepth.toLocaleString()}m depth reached`;
+  if (animateTotals) {
+    animateCounter(els.resultsPoints, 0, summary.totalPoints, {
+      durationMs: 750,
+      formatter: (n) => `${Math.round(n)} / ${maxPts}`,
+      reduced: state.reducedMotion,
+    });
+    animateCounter(els.resultsDepth, 0, summary.totalDepth, {
+      durationMs: 750,
+      formatter: (n) => `${Math.round(n).toLocaleString()}m depth reached`,
+      reduced: state.reducedMotion,
+    });
+  } else {
+    els.resultsPoints.textContent = `${summary.totalPoints} / ${maxPts}`;
+    els.resultsDepth.textContent = `${summary.totalDepth.toLocaleString()}m depth reached`;
+  }
   els.shareStatus.textContent = '';
 
   els.resultsList.innerHTML = '';
-  for (const r of summary.results) {
+  els.resultsList.classList.remove('is-cascading');
+  void els.resultsList.offsetWidth;
+  els.resultsList.classList.add('is-cascading');
+
+  summary.results.forEach((r, idx) => {
     const tier = r.tier || TIERS.MISS;
     const row = document.createElement('div');
     row.className = 'result-row';
+    row.style.setProperty('--row-idx', String(idx));
     const guessText = r.displayGuess || r.submittedText || '— Staggered —';
     const sealText = tier.fullRankLabel || tier.label;
 
@@ -880,7 +1082,7 @@ function renderResults(summary) {
       </div>
     `;
     els.resultsList.appendChild(row);
-  }
+  });
 
   els.btnShare.onclick = async () => {
     audioEngine.playClick();
@@ -915,6 +1117,15 @@ function wireEvents() {
     });
   }
 
+  if (els.btnMotionToggle) {
+    els.btnMotionToggle.addEventListener('click', () => {
+      audioEngine.playClick();
+      state.reducedMotion = !state.reducedMotion;
+      saveMotionReduced(state.reducedMotion);
+      updateMotionUi();
+    });
+  }
+
   els.btnAudioToggle.addEventListener('click', () => {
     audioEngine.toggleMute();
     updateAudioIcon();
@@ -922,9 +1133,14 @@ function wireEvents() {
 
   els.btnCantoDossier.addEventListener('click', () => {
     audioEngine.playClick();
-    const isHidden = els.cantoDossierDrawer.classList.toggle('hidden');
-    els.btnCantoDossier.setAttribute('aria-expanded', String(!isHidden));
-    els.btnCantoDossier.textContent = isHidden ? 'Canto Dossier ▾' : 'Canto Dossier ▴';
+    const isCurrentlyOpen = els.btnCantoDossier.getAttribute('aria-expanded') === 'true';
+    const nextOpen = !isCurrentlyOpen;
+    presence.setDrawerPresence(els.cantoDossierDrawer, nextOpen, {
+      durationMs: 340,
+      reduced: state.reducedMotion,
+    });
+    els.btnCantoDossier.setAttribute('aria-expanded', String(nextOpen));
+    els.btnCantoDossier.textContent = nextOpen ? 'Canto Dossier ▴' : 'Canto Dossier ▾';
   });
 
   els.btnMeursaultVariant.addEventListener('click', () => {
@@ -981,11 +1197,15 @@ function wireEvents() {
 
   els.btnRanks.addEventListener('click', () => {
     audioEngine.playClick();
-    els.modalRanks.classList.remove('hidden');
+    presence.setModalPresence(els.modalRanks, true, { durationMs: 340, reduced: state.reducedMotion });
   });
   els.btnBriefing.addEventListener('click', () => {
     audioEngine.playClick();
-    els.modalBriefing.classList.remove('hidden');
+    presence.setModalPresence(els.modalBriefing, true, { durationMs: 340, reduced: state.reducedMotion });
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.gamemodeOpen) updateCategoryTabGlider();
   });
 
   document.addEventListener('pointerenter', (e) => {
@@ -998,16 +1218,16 @@ function wireEvents() {
     const closeTarget = e.target.getAttribute('data-close');
     if (closeTarget) {
       audioEngine.playClick();
-      $(closeTarget).classList.add('hidden');
+      presence.setModalPresence($(closeTarget), false, { durationMs: 340, reduced: state.reducedMotion });
     } else if (e.target.classList.contains('modal-backdrop')) {
-      e.target.classList.add('hidden');
+      presence.setModalPresence(e.target, false, { durationMs: 340, reduced: state.reducedMotion });
     }
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      els.modalRanks.classList.add('hidden');
-      els.modalBriefing.classList.add('hidden');
+      presence.setModalPresence(els.modalRanks, false, { durationMs: 340, reduced: state.reducedMotion });
+      presence.setModalPresence(els.modalBriefing, false, { durationMs: 340, reduced: state.reducedMotion });
     } else if (e.code === 'Space' && state.phase === 'DIVING') {
       e.preventDefault();
       skipActiveDiveNow();
@@ -1018,6 +1238,8 @@ function wireEvents() {
 function init() {
   state.lockedCantoId = loadLockedCanto();
   state.categoryId = loadSavedCategory();
+  state.reducedMotion = loadMotionReduced();
+  updateMotionUi();
   updateAudioIcon();
   populateCantoSelect();
   populateRanksModal();
@@ -1026,7 +1248,11 @@ function init() {
     initialDepth: 0,
     lockedCantoId: state.lockedCantoId,
     initialCategoryId: state.categoryId,
+    reducedMotion: state.reducedMotion,
     onCantoChange: updateCantoHud,
+    onCantoCrossfade: () => {
+      audioEngine.playCantoCurtain();
+    },
     onFootstep: (cantoId) => {
       audioEngine.playFootstep(cantoId);
     },
@@ -1035,11 +1261,11 @@ function init() {
     },
   });
 
-  updateCategoryVisuals();
+  updateCategoryVisuals({ animateSwitch: false });
   wireEvents();
-  setGamemodeOpen(false);
+  setGamemodeOpen(false, true);
   renderHomeStats();
-  showView('HOME');
+  showView('HOME', true);
 }
 
 init();

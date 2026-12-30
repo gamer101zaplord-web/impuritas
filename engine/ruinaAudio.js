@@ -495,4 +495,82 @@ export class RuinaAudioEngine {
       }
     }
   }
+
+  /**
+   * Soft parchment sweep + warm brass harmonic shimmer for category switches & dealt pages.
+   */
+  playPageVeil() {
+    if (this._tryPlayCustom('pageVeil', 0.5)) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.4;
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.setTargetAtTime(2800, now, 0.09);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.setTargetAtTime(0.055, now, 0.025);
+    g.gain.setTargetAtTime(0.0001, now + 0.14, 0.08);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.55);
+
+    this._playTone(ctx, { type: 'sine', freq: 523.25, freqEnd: 587.33, duration: 0.32, gain: 0.03, delay: 0.05 });
+  }
+
+  /**
+   * Low-passed abyssal wind-ash swell with smooth setTargetAtTime envelope for Canto crossfades.
+   */
+  playCantoCurtain() {
+    if (this._tryPlayCustom('cantoCurtain', 0.65)) return;
+    const ctx = this._ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.Q.value = 1.8;
+    filter.frequency.setValueAtTime(220, now);
+    filter.frequency.setTargetAtTime(1100, now + 0.08, 0.25);
+    filter.frequency.setTargetAtTime(260, now + 0.72, 0.35);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.setTargetAtTime(0.075, now + 0.04, 0.22);
+    g.gain.setTargetAtTime(0.0001, now + 0.78, 0.32);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 1.9);
+
+    this._playTone(ctx, { type: 'triangle', freq: 196, freqEnd: 146.83, duration: 1.15, gain: 0.032, delay: 0.08 });
+  }
+
+  /**
+   * Resonant double-brass archive seal chord for Prompt 7 -> End-of-Run Summary curtain sweep.
+   */
+  playReceptionCompleteCurtain() {
+    if (this._tryPlayCustom('receptionComplete', 0.8)) return;
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+    const chord = [220, 293.66, 369.99, 440, 587.33];
+    chord.forEach((freq, idx) => {
+      this._playTone(ctx, {
+        type: idx < 2 ? 'triangle' : 'sine',
+        freq,
+        duration: 1.35,
+        gain: idx < 2 ? 0.055 : 0.04,
+        delay: idx * 0.055,
+      });
+    });
+    this._playNoiseBurst(ctx, { duration: 0.38, freq: 3200, q: 1.2, filterType: 'bandpass', gain: 0.04, delay: 0.08 });
+  }
 }

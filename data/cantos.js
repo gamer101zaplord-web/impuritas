@@ -4,11 +4,14 @@
  * procedural Sinner rigs, ambient/footstep FX types, and optional image override slots.
  */
 
+export const LOCAL_PAINTED_PLATES_MANIFEST = Object.freeze([]);
+
 function createEmptyAssets(walkFrameCount = 4) {
   return {
     farBackgroundUrl: undefined,
     midTileUrl: undefined,
     foregroundUrl: undefined,
+    paintedPlateUrl: undefined,
     sinnerIdleUrl: undefined,
     sinnerWalkSpritesheetUrl: undefined, // horizontal strip URL or string[] of frame URLs
     walkFrameCount,

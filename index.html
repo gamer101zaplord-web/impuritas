@@ -36,6 +36,13 @@
 
         <nav class="header-actions" aria-label="Primary actions">
           <button
+            id="btn-motion-toggle"
+            class="plaque-btn plaque-btn-compact"
+            type="button"
+            aria-pressed="false"
+            title="Toggle full or reduced motion"
+          >Motion: Full</button>
+          <button
             id="btn-audio-toggle"
             class="plaque-btn plaque-btn-compact"
             type="button"
@@ -86,23 +93,25 @@
           </div>
         </div>
 
-        <aside id="canto-dossier-drawer" class="canto-dossier-drawer hidden" aria-label="Active Canto Dossier">
-          <div class="dossier-grid">
-            <div class="dossier-cell">
-              <span class="dossier-k">Active Chapter</span>
-              <span class="dossier-v" id="dossier-full-title">—</span>
-            </div>
-            <div class="dossier-cell">
-              <span class="dossier-k">District / Wing</span>
-              <span class="dossier-v" id="dossier-wing">—</span>
-            </div>
-            <div class="dossier-cell">
-              <span class="dossier-k">Literary Origin</span>
-              <span class="dossier-v" id="dossier-origin">—</span>
-            </div>
-            <div class="dossier-cell dossier-notes-cell">
-              <span class="dossier-k">Archival Notes</span>
-              <span class="dossier-v" id="dossier-notes">—</span>
+        <aside id="canto-dossier-drawer" class="canto-dossier-drawer ruina-drawer hidden" aria-label="Active Canto Dossier">
+          <div class="ruina-drawer-inner">
+            <div class="dossier-grid">
+              <div class="dossier-cell">
+                <span class="dossier-k">Active Chapter</span>
+                <span class="dossier-v" id="dossier-full-title">—</span>
+              </div>
+              <div class="dossier-cell">
+                <span class="dossier-k">District / Wing</span>
+                <span class="dossier-v" id="dossier-wing">—</span>
+              </div>
+              <div class="dossier-cell">
+                <span class="dossier-k">Literary Origin</span>
+                <span class="dossier-v" id="dossier-origin">—</span>
+              </div>
+              <div class="dossier-cell dossier-notes-cell">
+                <span class="dossier-k">Archival Notes</span>
+                <span class="dossier-v" id="dossier-notes">—</span>
+              </div>
             </div>
           </div>
         </aside>
@@ -113,9 +122,19 @@
         <div class="dive-hud-pill ruina-bar">
           <span class="dive-hud-dot" aria-hidden="true">◆</span>
           <span id="dive-hud-text" class="dive-hud-text">Descending deeper…</span>
+          <span id="dive-hud-depth" class="dive-hud-depth">0m</span>
           <button id="btn-skip-dive" class="plaque-btn plaque-btn-skip" type="button">
             Skip Dive » <kbd class="kbd-hint">Space</kbd>
           </button>
+        </div>
+      </div>
+
+      <!-- 750ms Reception Complete Curtain Sweep (Prompt 7 -> Summary) -->
+      <div id="reception-curtain" class="reception-curtain hidden" aria-hidden="true">
+        <div class="reception-curtain-frame">
+          <span class="curtain-diamond">◆</span>
+          <span class="curtain-title">Reception Complete</span>
+          <span class="curtain-sub">Compiling Archival Dossier…</span>
         </div>
       </div>
 
@@ -156,19 +175,21 @@
               </div>
 
               <div id="gamemode-panel" class="gamemode-panel hidden" role="region" aria-label="Gamemode Selection">
-                <div class="gamemode-section">
-                  <div class="gamemode-section-label">Archive Dossier Scope</div>
-                  <div id="category-tabs" class="category-tabs" role="tablist" aria-label="Archive Dossier Category"></div>
-                </div>
-                <div class="gamemode-section">
-                  <div class="gamemode-section-label">Reception Mode</div>
-                  <div class="hero-actions">
-                    <button id="btn-start-daily" class="plaque-btn plaque-btn-primary" type="button">
-                      ❖ Today’s Reception ❖
-                    </button>
-                    <button id="btn-start-practice" class="plaque-btn plaque-btn-secondary" type="button">
-                      ❖ Practice Dive ❖
-                    </button>
+                <div class="ruina-drawer-inner">
+                  <div class="gamemode-section">
+                    <div class="gamemode-section-label">Archive Dossier Scope</div>
+                    <div id="category-tabs" class="category-tabs" role="tablist" aria-label="Archive Dossier Category"></div>
+                  </div>
+                  <div class="gamemode-section">
+                    <div class="gamemode-section-label">Reception Mode</div>
+                    <div class="hero-actions">
+                      <button id="btn-start-daily" class="plaque-btn plaque-btn-primary" type="button">
+                        ❖ Today’s Reception ❖
+                      </button>
+                      <button id="btn-start-practice" class="plaque-btn plaque-btn-secondary" type="button">
+                        ❖ Practice Dive ❖
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -251,35 +272,37 @@
             <!-- Feedback / Fuzzy "Did you mean?" Area -->
             <div id="feedback-box" class="feedback-box hidden"></div>
 
-            <!-- Post-Answer Archival Lore Dossier & Deep-Cut Chips -->
+            <!-- Post-Answer Spoiler-Free Archival Entry -->
             <div id="reveal-panel" class="reveal-panel hidden">
-              <div id="reveal-stamp" class="reveal-stamp hidden">
-                ARCHIVE SEALED // IMPURITAS
-              </div>
-
-              <div class="reveal-head">
-                <div class="reveal-titles">
-                  <span id="reveal-tier-badge" class="seal-chip">Tier</span>
-                  <div id="reveal-answer-name" class="reveal-answer-name">Answer</div>
+              <div class="ruina-drawer-inner">
+                <div id="reveal-stamp" class="reveal-stamp hidden">
+                  ARCHIVE SEALED // IMPURITAS
                 </div>
-                <div class="reveal-score-col">
-                  <span id="reveal-points" class="reveal-points">+0 pts</span>
-                  <span id="reveal-depth" class="reveal-depth">+0m</span>
-                </div>
-              </div>
 
-              <div class="archival-entry">
-                <div class="archival-entry-head">
-                  <span class="archival-label">Librarian’s Archival Entry</span>
-                  <span id="reveal-source-badge" class="source-badge">Source</span>
+                <div class="reveal-head">
+                  <div class="reveal-titles">
+                    <span id="reveal-tier-badge" class="seal-chip">Tier</span>
+                    <div id="reveal-answer-name" class="reveal-answer-name">Answer</div>
+                  </div>
+                  <div class="reveal-score-col">
+                    <span id="reveal-points" class="reveal-points">+0 pts</span>
+                    <span id="reveal-depth" class="reveal-depth">+0m</span>
+                  </div>
                 </div>
-                <p id="reveal-lore-entry" class="reveal-lore-entry"></p>
-              </div>
 
-              <div class="reveal-actions">
-                <button id="btn-next" class="plaque-btn plaque-btn-primary" type="button">
-                  ❖ Next Reception ❖
-                </button>
+                <div class="archival-entry">
+                  <div class="archival-entry-head">
+                    <span class="archival-label">Librarian’s Archival Entry</span>
+                    <span id="reveal-source-badge" class="source-badge">Source</span>
+                  </div>
+                  <p id="reveal-lore-entry" class="reveal-lore-entry"></p>
+                </div>
+
+                <div class="reveal-actions">
+                  <button id="btn-next" class="plaque-btn plaque-btn-primary" type="button">
+                    ❖ Next Reception ❖
+                  </button>
+                </div>
               </div>
             </div>
 
